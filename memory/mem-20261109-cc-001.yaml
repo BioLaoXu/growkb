@@ -1,0 +1,28 @@
+id: mem-20261109-cc-001
+type: interpretation
+scope: cc
+task: 20261109_hcc-contam-check
+trigger:
+- CC污染排查
+- 闭环验证
+- 物种归属
+- kmer BLAST
+- taxid
+- 合成序列
+- 载体污染
+content: CC 污染排查判定：闭环回比是定案证据（unmapped 抽样直接回比具体基因组源），kmer/contig 层 BLAST 物种归属仅为间接证据。合成/载体类序列（taxid
+  111789 eukaryotic synthetic construct）的 NCBI 条目 taxonomy 常与肠杆菌科关联，导致 kmer 层高丰度报
+  E. coli，而闭环回比实际指向合成序列（19.76%，99.5% multiple map）。判定污染实体必须以闭环回比率为准，不可直接采信 kmer 层
+  sciname；闭环低（<10%）但 kmer 高（>50%）属 conflict 分支，需切换 target 重跑闭环确认。
+evidence: cc skill references/decision.md; 本任务 judge.verdict.final.json
+superseded: null
+retrieved_hits: 0
+applied_tasks:
+- 20261109_hcc-contam-check
+memory_strength: 1.0
+half_life_days: 90.0
+counterfactual_verified: false
+created_epoch: 1794204572.59
+status: formal
+created_at: '2026-11-09T06:09:32Z'
+expiration: '2027-05-08'

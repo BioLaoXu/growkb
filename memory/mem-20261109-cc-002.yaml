@@ -1,0 +1,26 @@
+id: mem-20261109-cc-002
+type: gotcha
+scope: cc
+task: 20261109_hcc-contam-check
+trigger:
+- cc_judge
+- primer_scan_matrix
+- 命中率误列
+- 数值列max
+- mean_rel_share_5prime_pct
+content: cc_judge load_primer_matrix 旧逻辑对 primer 行取所有数值列最大值，会误收非百分比语义列：primer_len_bp（引物长度
+  bp）与 0 命中样本的 mean_rel_share_5prime_pct 空值列，把 77.0 当命中率上报。修复：主口径锁定 mean_pct_reads_with_hit
+  列；缺失时仅允许列名含 pct/percent/ratio 的数值列参与，且优先匹配 pct_reads|reads_with_hit|hit_pct。修复后真实命中
+  top 引物仅 0.24%，引物交叉污染可忽略。通用教训：解析未知列名契约的矩阵时，禁止对所有数值列无差别 max，必须先按语义列名白名单收窄。
+evidence: cc_judge.py load_primer_matrix; primer_scan_matrix.tsv
+superseded: null
+retrieved_hits: 0
+applied_tasks:
+- 20261109_hcc-contam-check
+memory_strength: 1.0
+half_life_days: 90.0
+counterfactual_verified: false
+created_epoch: 1794204579.05
+status: formal
+created_at: '2026-11-09T06:09:39Z'
+expiration: '2027-05-08'
