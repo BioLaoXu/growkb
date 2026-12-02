@@ -1,0 +1,23 @@
+id: mem-20261202-atac-enrichvis-mcp
+type: gotcha
+scope: atac
+task: 20261202_pbs-pdomv-atac
+trigger:
+- oxm_studio enrich_vis MCP call_fn this.path registry 参数静默丢弃 cat_top_n text_bar geneID
+content: oxm_studio 富集绘图：function 级 enrich_vis_fn 当前因 call_fn.R 直接 source(cli.utils.R)
+  而该脚本顶层用未挂载的 this.path() 全断，改走 run_module(id=enrich_vis) 的 cli 路由。cli 路由对 registry.flags
+  未登记的键静默丢弃，top/p_type/outname/cat_top_n 需先登记（本任务已在 registry.yaml 补 4 键，未提交 git）；EnrichVis
+  multidot 默认 cat_top_n=8 使 20 条只画 8 条，需显式传 20；text_bar 必须保留 geneID/geneName 列，缺列会
+  subscript out of bounds 并出占位图，补列后 0 error；嵌基因建议传 geneName 而非 ENSMUSG 编号。
+evidence: /data/pipeline/ATAC_V3/oxm_studio/registry.yaml；EnrichVis.R:885 min(12L,opt$top)；results/enrich/enrich_vis.output.json；结果目录三轮整改记录
+superseded: null
+retrieved_hits: 0
+applied_tasks:
+- 20261202_pbs-pdomv-atac
+memory_strength: 1.0
+half_life_days: 90.0
+counterfactual_verified: false
+created_epoch: 1796202763.17
+status: formal
+created_at: '2026-12-02T09:12:43Z'
+expiration: '2027-05-31'

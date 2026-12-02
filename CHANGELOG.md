@@ -52,3 +52,6 @@
 ## 2026-12-02 — feat(ws): shared R base (env.R/common.R) + script hygiene & dual-gate acceptance spec
 - 变更文件：4
 
+## 2026-12-02 — --help
+- 变更文件：6
+

@@ -9,7 +9,7 @@ content: BBMap kmercountexact.sh 把传入的 -Xmx 同时设为 -Xms，JVM 启�
   java -XmxN -XmsN -version 探测上限，仅改 CC 工作目录副本 config 的 kmer_memory；禁止改生产资产原件。
 evidence: kmercountexact.sh 启动参数拼装段；HCC kmer_count 失败日志与 JVM hs_err
 superseded: null
-retrieved_hits: 0
+retrieved_hits: 1
 applied_tasks:
 - 20261201_cc-low-maprate
 memory_strength: 1.0

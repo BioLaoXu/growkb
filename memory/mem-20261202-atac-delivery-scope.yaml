@@ -1,0 +1,21 @@
+id: mem-20261202-atac-delivery-scope
+type: workflow
+scope: atac
+task: 20261202_pbs-pdomv-atac
+trigger:
+- 售后ATAC交付包 README 结果分层 交付口径变更 GO改KEGG
+content: 售后 ATAC 多需求交付按分析主题分子目录分层（enrich/、igv/、circos/），包内只放用户点名的文件类型；README 描述必须与包内实际文件逐条对齐。用户改交付口径（如需求三从
+  GO 改为 KEGG）时，结果表/图与 README 同步替换，旧口径文件不进包；README 不描述未放进包的文件（如 circos 统计 TSV）。发现口述描述与产物不符时先指出证据、按确认后的措辞写文档。
+evidence: projects/2026/SP20260920024/20261202_pbs-pdomv-atac/README.md 及 v1/v2 交付包；用户
+  2026-12-02 两次更正交付口径
+superseded: null
+retrieved_hits: 0
+applied_tasks:
+- 20261202_pbs-pdomv-atac
+memory_strength: 1.0
+half_life_days: 90.0
+counterfactual_verified: false
+created_epoch: 1796202739.49
+status: formal
+created_at: '2026-12-02T09:12:19Z'
+expiration: '2027-05-31'

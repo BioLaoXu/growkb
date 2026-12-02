@@ -1,0 +1,23 @@
+id: mem-20261202-atac-gtf-resolve
+type: gotcha
+scope: atac
+task: 20261202_pbs-pdomv-atac
+trigger:
+- igv-vis 基因规范化 GTF物种 染色体风格 MHCI MHCII 多候选 Pmk
+content: igv-vis 基因规范化以 GTF 为唯一裁决：先核对物种与染色体风格，鼠源项目须用 GRCm39/GRCm38 类 GTF，且 GTF/bigWig/peak
+  表染色体命名一致（本项目均为 Ensembl '1' 风格）；误用 GRCh38 会把鼠源 gene_name 全判为未命中。MHCI/MHCII 等复合物在
+  GTF 无单一 gene_name，resolver 返回 multiple_candidates，必须让用户拍板具体 H2 亚基；无官方映射的写法（如 Pmk）按
+  not_found 剔除，不自行改成近似 symbol。
+evidence: 用户更正 GTF 为 /data/database/mRNA/genome/Mus_musculus_GRCm39_104/Mus_musculus.GRCm39.104.gtf；results/igv/gene.resolve.final.json；bigWigInfo
+  -chroms 与 GTF 头
+superseded: null
+retrieved_hits: 0
+applied_tasks:
+- 20261202_pbs-pdomv-atac
+memory_strength: 1.0
+half_life_days: 90.0
+counterfactual_verified: false
+created_epoch: 1796202751.95
+status: formal
+created_at: '2026-12-02T09:12:31Z'
+expiration: '2027-05-31'

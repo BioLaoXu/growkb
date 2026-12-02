@@ -1,0 +1,23 @@
+id: mem-20261202-naming-semantics-001
+type: gotcha
+scope: workspace
+task: 20261202_agent-rules-upgrade
+trigger:
+- 交付命名
+- 无语义标签
+- 弱语义词
+- WARN
+- FAIL
+content: 交付命名按语义充分性判定：纯标签或无分析语义的弱词单独命名 FAIL；带已登记分析域的 tmp/demo/output/fig 组合只 WARN。分析域可由结果目录上下文提供；历史已交付任务不追溯改名。
+evidence: docs/交付命名规范.md,.codebuddy/rules/workspace-convention.md,.ws/bin/ws_naming_lint.py
+superseded: null
+retrieved_hits: 0
+applied_tasks:
+- 20261202_agent-rules-upgrade
+memory_strength: 1.0
+half_life_days: 90.0
+counterfactual_verified: true
+created_epoch: 1796208260.16
+status: formal
+created_at: '2026-12-02T10:44:20Z'
+expiration: '2027-05-31'
