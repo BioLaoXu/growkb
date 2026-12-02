@@ -91,7 +91,12 @@ rel_out="${out#$WS_ROOT/}"          # META 里存相对工作空间根目录的�
 
 # ---------- 文件清单：相对 WS_ROOT 的常规文件（软链天然排除） ----------
 list="$(mktemp)"
-cleanup() { rm -f "$list"; [[ -n "${tmpdir:-}" ]] && rm -rf "$tmpdir"; }
+cleanup() {
+  local rc=0
+  rm -f "$list" || rc=$?
+  if [[ -n "${tmpdir:-}" ]]; then rm -rf "$tmpdir" || rc=$?; fi
+  return "$rc"
+}
 trap cleanup EXIT
 
 for t in "${tasks[@]}"; do

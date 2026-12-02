@@ -9,6 +9,7 @@
 
 import os
 import re
+import datetime
 from typing import Any, Dict, List  # noqa: E402
 
 LISTS = ('methods', 'input', 'output', 'scripts')
@@ -271,6 +272,22 @@ def seal_task(task_dir, grade=None, no_memory=False):
                           {'status': 'done', 'grade': grade, 'kb_snapshot': kb_snapshot()})
     if not r.get('ok'):
         return r
+    # 会话烙印（前向溯源）：封印时把当次 CodeBuddy 会话 ID 写入 sessions 字段
+    sess_stamp = None
+    sid = os.environ.get('CODEBUDDY_SESSION_ID')
+    if sid:
+        mp = os.path.join(task_dir, '.meta.yaml')
+        prev = []
+        try:
+            loaded = load_simple_yaml(open(mp, encoding='utf-8').read()).get('sessions')
+            if isinstance(loaded, list):
+                prev = [s for s in loaded if isinstance(s, dict)]
+        except Exception:
+            prev = []
+        if not any(s.get('id') == sid for s in prev):
+            prev.append({'id': sid, 'date': datetime.date.today().isoformat()})
+        sess_stamp = prev
+        atomic_patch_meta(mp, {'sessions': prev})
     locked = lock_artifacts_readonly(task_dir)
     prompt = load_stage_prompt(ROOT, 'done')
     # 记忆提炼检查：本任务是否已有溯源经验（.kb/memory 含 .staging 全域搜任务 id）
@@ -292,6 +309,8 @@ def seal_task(task_dir, grade=None, no_memory=False):
     r2 = {'ok': True, 'rev': r['rev'], 'locked_files': len(locked),
           'kb_snapshot': kb_snapshot(), 'stage_hint': prompt,
           'memory_check': {'source_task': tid, 'extracted': extracted}}
+    if sess_stamp:
+        r2['sessions'] = sess_stamp
     if not extracted and not no_memory:
         r2['memory_warning'] = ('本任务尚无提炼经验条目——请提炼 0-3 条（ws_memory.py add，'
                                 '默认进 staging）或确认确无新经验后加 --no-memory 重跑')

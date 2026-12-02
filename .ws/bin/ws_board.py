@@ -22,7 +22,7 @@ from ws_meta import scan
 from check_inbox import parse_card
 
 PORT = 8792
-BIND = '127.0.0.1'   # 经 IDE 端口转发访问（工作站 localhost → 服务器）；IP 直连如需开放再改 0.0.0.0
+BIND = '0.0.0.0'   # 2026-12-01 用户批准开放局域网直连（测试）；回滚改回 '127.0.0.1' 并重启
 INBOX = os.path.join(ROOT, '.inbox')
 TRASH = os.path.join(ROOT, '.trash')
 TODAY = datetime.date.today().strftime('%Y%m%d')
@@ -170,8 +170,10 @@ class Handler(SimpleHTTPRequestHandler):
         if path == '/api/state':
             tasks = scan_tasks(); cards, auto_archived = list_cards()
             ov = overview(tasks, cards); ov['auto_archived'] = auto_archived
+            smap = os.path.join(ROOT, '.ws', 'session_map.json')
+            sessions = json.load(open(smap, encoding='utf-8')) if os.path.isfile(smap) else {}
             return self._json({'tasks':tasks,'cards':cards,'trash':self.trash_list(),
-                               'overview':ov,
+                               'overview':ov, 'sessions':sessions,
                                'server_time':datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')})
         if path == '/api/help':
             hp = os.path.join(ROOT, '.ws/board/help.md')
@@ -450,11 +452,16 @@ class Handler(SimpleHTTPRequestHandler):
         tp = (b.get('task') or '').strip('/')
         if not tp or not os.path.isdir(os.path.join(ROOT,tp)):
             return {'ok':False,'error':'任务不存在'}
+        logs = []
         rc,out = run(['bash',ROOT+'/.ws/bin/ws_pack.sh','-T',tp])
-        if rc: return {'ok':False,'error':'打包失败（同名包已存在或无文件）','log':out}
+        logs.append('【打包阶段 rc=%s】\n%s' % (rc, out or '（无输出）'))
+        if rc:
+            return {'ok':False,'error':'打包失败（同名包已存在或无文件）','log':'\n\n'.join(logs)}
         rc,out = run(['bash',ROOT+'/.ws/bin/ws_receipt.sh','-T',tp,'-s','delivered','-m','看板交付'])
-        if rc: return {'ok':False,'error':'打包成功但回执失败','log':out}
-        return {'ok':True,'note':'已打包并写交付回执'}
+        logs.append('【回执阶段 rc=%s】\n%s' % (rc, out or '（无输出）'))
+        if rc:
+            return {'ok':False,'error':'打包成功但回执失败','log':'\n\n'.join(logs)}
+        return {'ok':True,'note':'已打包并写交付回执','log':'\n\n'.join(logs)}
 
     def log_message(self, fmt, *args):
         sys.stderr.write('[board] %s\n' % (fmt % args))

@@ -1,12 +1,28 @@
 const S = {planned:['#60a5fa','已建未开工'], wip:['#f59e0b','进行中'],
            blocked:['#ef4444','受阻'], done:['#10b981','已完成'], delivered:['#0ea5e9','已交付']};
-let STATE=null, PAGE=1; const PSIZE=15;
+let STATE=null, PAGE=1;
+let PSIZE = +(localStorage.getItem('ct_psize') || 15);  // 0=全部
+const esc = s => (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
 let mCb=null;
 
-function toast(msg, err){
+function toast(msg, err, ms){
   const t = document.getElementById('toast');
   t.textContent = msg; t.className = err ? 'err' : ''; t.style.display = 'block';
-  clearTimeout(t._h); t._h = setTimeout(()=>t.style.display='none', 4200);
+  clearTimeout(t._h); t._h = setTimeout(()=>t.style.display='none', ms || 4200);
+}
+function fmtText(x){
+  if (x == null) return '';
+  if (typeof x === 'string') return x;
+  if (Array.isArray(x)) return x.map(fmtText).filter(Boolean).join('\n');
+  if (typeof x === 'object'){
+    const out = [];
+    if (x.message) out.push(x.message);
+    if (x.next_steps) out.push('建议：' + (Array.isArray(x.next_steps)
+      ? x.next_steps.join('；') : fmtText(x.next_steps)));
+    if (out.length) return out.join('\n');
+    try { return JSON.stringify(x); } catch(e) { return String(x); }
+  }
+  return String(x);
 }
 function mOpen(title, body, withInput, cb, okText){
   document.getElementById('mTitle').textContent = title;
@@ -26,8 +42,15 @@ function mClose(ok){
 async function post(url, body){
   const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'},
                               body: JSON.stringify(body||{})});
-  const j = await r.json();
-  toast(j.ok ? (j.note || '完成') : ('失败：' + j.error + (j.log ? '\n' + j.log : '')), !j.ok);
+  let j;
+  try { j = await r.json(); }
+  catch(e){ toast('失败：响应不是合法 JSON（HTTP ' + r.status + '）', true, 8000); return null; }
+  if (j.ok) toast(j.note || '完成');
+  else {
+    const parts = ['失败：' + fmtText(j.error)];
+    if (j.log) parts.push(fmtText(j.log));
+    toast(parts.join('\n'), true, 8000);
+  }
   await load(); return j;
 }
 async function load(){
@@ -36,7 +59,7 @@ async function load(){
   const fs = document.getElementById('fStatus'); const cur = fs.value;
   fs.innerHTML = '<option value="">全部状态</option>' +
     Object.keys(S).map(k=>`<option ${cur===k?'selected':''}>${k}</option>`).join('');
-  if (PAGE > 1 && filtered().length <= (PAGE-1)*PSIZE) PAGE = 1;
+  if (PAGE > 1 && filtered().length <= (PAGE-1)*(PSIZE || 1e9)) PAGE = 1;
   render();
 }
 function filtered(){
@@ -44,13 +67,16 @@ function filtered(){
   const q = document.getElementById('fText').value.trim().toLowerCase();
   return STATE.tasks.filter(t =>
     (!fs || t.status === fs) &&
-    (!q || [t.task_id,t.batch,t.contract,t.product,t.request].join(' ').toLowerCase().includes(q)));
+    (!q || [t.task_id,t.batch,t.contract,t.product,t.request].join(' ').toLowerCase().includes(q)))
+    .sort((a,b) => (b.task_id.slice(0,8)).localeCompare(a.task_id.slice(0,8))  // 提交日期降序，最新在前
+      || (b.updated||'').localeCompare(a.updated||''));
 }
 function render(){
   const rows = filtered();
-  const pages = Math.max(1, Math.ceil(rows.length / PSIZE));
+  const size = PSIZE || rows.length || 1;   // 「全部」= 0 时不除零
+  const pages = Math.max(1, Math.ceil(rows.length / size));
   if (PAGE > pages) PAGE = pages;
-  const slice = rows.slice((PAGE-1)*PSIZE, PAGE*PSIZE);
+  const slice = rows.slice((PAGE-1)*size, PAGE*size);
   const tb = document.querySelector('#tasks tbody'); tb.innerHTML = '';
   for (const t of slice){
     const [c, label] = S[t.status] || ['#9ca3af', t.status];
@@ -60,7 +86,8 @@ function render(){
       <td><b>${t.task_id}</b><br><small>${t.rel_path}</small></td>
       <td>${t.batch||'—'}<br><small>${t.contract||'—'}</small></td>
       <td>${t.product||'—'}</td><td><small>${t.updated||'—'}</small></td>
-      <td>${t.request||'—'}</td>
+      <td><div class="clamp" title="${esc(t.request)}">${t.request||'—'}</div></td>
+      <td>${sessCell(t.task_id)}</td>
       <td>
         ${planned?(t.receipt_accepted
           ?'<span class="tag" style="background:#10b981">✓ 已受理</span>'
@@ -71,7 +98,7 @@ function render(){
         ${(t.status==='done'||t.status==='wip')?`<button onclick="deliver('${t.rel_path}')">打包+交付</button>`:''}
       </td></tr>`);
   }
-  document.getElementById('pager').innerHTML = rows.length > PSIZE ?
+  document.getElementById('pager').innerHTML = rows.length > size ?
     `<button onclick="go(${PAGE-1})" ${PAGE<=1?'disabled':''}>‹ 上一页</button>
      第 ${PAGE} / ${pages} 页（共 ${rows.length} 行）
      <button onclick="go(${PAGE+1})" ${PAGE>=pages?'disabled':''}>下一页 ›</button>` : '';
@@ -93,6 +120,57 @@ function render(){
     ` · 待受理卡 <b>${STATE.cards.filter(c=>c.state==='new').length}</b>`;
 }
 function go(p){ PAGE = p; render(); }
+
+// ---------- 会话列：点击弹层列出全部历史会话，可复制 ID ----------
+function sessCell(tid){
+  const list = (STATE.sessions || {})[tid] || [];
+  if (!list.length) return '<span class="mut">—</span>';
+  const s0 = list[0];
+  return `<span class="sess" style="cursor:pointer" onclick="openSess('${tid}')">
+    <small>${s0.date.slice(5)} ${esc((s0.title || '(无标题)').slice(0,10))}${list.length>1?` <b>+${list.length-1}</b>`:''}</small></span>`;
+}
+function copyText(t){
+  const done = () => toast('已复制：'+t.slice(0,8)+'…');
+  const selectFallback = () => {
+    const ta = document.createElement('textarea');
+    ta.value = t;
+    ta.style.cssText = 'position:fixed;left:50%;top:16%;transform:translateX(-50%);'
+      + 'z-index:99;width:460px;height:56px;font-size:14px;color:#e2e8f0;background:#0f172a';
+    document.body.appendChild(ta);
+    ta.focus(); ta.select();
+    toast('已选中会话 ID，请按 Ctrl+C 复制', true, 15000);
+    ta.addEventListener('blur', () => ta.remove());
+  };
+  const legacy = () => {
+    const ta = document.createElement('textarea');
+    ta.value = t; ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+    document.body.appendChild(ta); ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch(e) {}
+    ta.remove();
+    ok ? done() : selectFallback();
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText)
+    navigator.clipboard.writeText(t).then(done, legacy);
+  else legacy();
+}
+function openSess(tid){
+  const list = (STATE.sessions || {})[tid] || [];
+  document.getElementById('sessTitle').textContent = '历史会话 · ' + tid;
+  document.getElementById('sessList').innerHTML = list.map(s => `<div class="srow">
+    <span style="min-width:64px"><small>${s.date}</small></span>
+    <span style="flex:1">${esc(s.title || '(无标题)')}</span>
+    <span class="sid">${s.id}</span>
+    <button onclick="copyText('${s.id}')">复制 ID</button></div>`).join('')
+    || '<p class="mut">无记录</p>';
+  document.getElementById('sessMask').style.display = 'flex';
+}
+
+// ---------- 每页行数选择（记忆到 localStorage） ----------
+const fSize = document.getElementById('fSize');
+const PSIZES = [[10,'10'],[15,'15'],[20,'20'],[30,'30'],[50,'50'],[100,'100'],[0,'全部']];
+fSize.innerHTML = PSIZES.map(([v,l])=>`<option value="${v}" ${v===PSIZE?'selected':''}>${l}</option>`).join('');
+fSize.onchange = ()=>{ PSIZE = +fSize.value; localStorage.setItem('ct_psize', fSize.value); PAGE = 1; render(); };
 
 function editStatus(task, cur){
   mOpen('修改状态', '任务：' + task, true, v => {
