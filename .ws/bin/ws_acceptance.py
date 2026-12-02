@@ -3,8 +3,8 @@
 """
 ws_acceptance.py — 任务级双道验收一页卡（ACCEPTANCE.md）生成器（workspace-convention 七B）
 
-Gate 1（Agent 自验收）：L0 lint 结果、ws_bench 评分回执、产物实效抽检（图 >1KB、表行数）、
-                        Agent 多模态读图自视检结论占位与回填。
+Gate 1（Agent 自验收）：脚本 L0 lint、命名 L0 lint、中途停顿门禁、ws_bench 评分回执、
+                        产物实效抽检（图 >1KB、表行数）、Agent 多模态读图自视检结论占位与回填。
 Gate 2（人工核查单）：每脚本一键单跑命令、列名解析映射核对、[script-warn]/跳过哨兵与风险提示、
                       报告数字与表格实盘对照、图视觉终审与参数固化。
 
@@ -21,6 +21,7 @@ from typing import Any, Dict, List
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ws_contract import emit_error, emit_success  # noqa: E402
+from ws_naming_lint import lint_task_naming  # noqa: E402
 
 TABLE_EXTS = {".txt", ".tsv", ".csv"}
 FIG_EXTS = {".png", ".pdf", ".svg"}
@@ -109,6 +110,9 @@ def main() -> int:
     parser.add_argument("--task-dir", required=True)
     parser.add_argument("--visual-self-check",
                         default="PENDING — Agent 必须逐图读图视检后回填（配色/元素/图例/英文/占位图同检）")
+    parser.add_argument("--mid-work-gate",
+                        default="PENDING — 统计表产出后、大规模绘图与写报告前须复核方向/核心数字/"
+                                "上下调分布/禁止项/刻意排除项")
     args = parser.parse_args()
 
     task_dir = Path(args.task_dir).resolve()
@@ -139,10 +143,18 @@ def main() -> int:
             grade = {"_receipt_error": str(e)}
 
     lint_hint = "python3 .ws/bin/ws_script_lint.py --target-dir " + str(task_dir / "scripts")
+    naming_hint = "python3 .ws/bin/ws_naming_lint.py --task-dir " + str(task_dir)
     log_digest = scan_logs(task_dir / "results" / "logs")
     digest = scan_results(task_dir / "results")
     fig_notes = pair_figures_tables(digest)
     cmds = standalone_commands(task_dir / "scripts")
+    naming = lint_task_naming(task_dir)
+    if naming["error_count"]:
+        naming_flag = "BLOCK"
+    elif naming["warn_count"]:
+        naming_flag = "PASS_WITH_WARN"
+    else:
+        naming_flag = "PASS"
 
     def meta_get(*keys: str, default: str = "N/A") -> str:
         for k in keys:
@@ -157,6 +169,7 @@ def main() -> int:
         f"- **产品 / 批次 / 合同**：`{meta_get('product')}` / `{meta_get('batch')}` / `{meta_get('contract')}`",
         f"- **生成时间**：`{time.strftime('%Y-%m-%d %H:%M:%S')}`",
         f"- **Gate1 自跑入口**：`{lint_hint}`",
+        f"- **Gate1 命名检查入口**：`{naming_hint}`",
         "",
         "---",
         "",
@@ -164,6 +177,9 @@ def main() -> int:
         "",
         f"- **ws_bench 评分**：`{grade.get('total_score', 'NOT_GRADED')}`"
         f"（科学红线通过：`{grade.get('scientific_guard_passed', 'N/A')}`）",
+        f"- **命名 L0 检查（七C）**：`{naming_flag}` "
+        f"（error={naming['error_count']} / warn={naming['warn_count']} / checked={naming['checked']}）",
+        f"- **中途停顿门禁复核**：{args.mid_work_gate}",
         f"- **Agent 图视检结论（第一道门）**：{args.visual_self_check}",
         f"- **产物表格**：{len(digest['tables'])} 份（非空 {sum(1 for t in digest['tables'] if t['non_empty'])}"
         f" / 空表 {sum(1 for t in digest['tables'] if not t['non_empty'])}）"
@@ -174,6 +190,14 @@ def main() -> int:
         "| 文件 | 大小(Bytes) | 数据行数 | 状态 |",
         "|---|---:|---:|---|",
     ]
+    if naming["errors"] or naming["warnings"]:
+        lines += ["", "### 命名 L0 明细", ""]
+        for e in naming["errors"][:12]:
+            lines.append(f"- [FAIL] `{e['path']}` — {e['rule']}: {e['msg']}")
+        for w in naming["warnings"][:8]:
+            lines.append(f"- [WARN] `{w['path']}` — {w['rule']}: {w['msg']}")
+        if len(naming["errors"]) > 12 or len(naming["warnings"]) > 8:
+            lines.append("- 明细已截断；完整列表请运行命名检查入口。")
     for t in digest["tables"]:
         st = "OK" if t["non_empty"] else "HEADER_ONLY/EMPTY"
         lines.append(f"| `results/{t['rel']}` | {t['size']} | {t['rows']} | {st} |")
@@ -228,6 +252,10 @@ def main() -> int:
         "- [ ] 配色方向符合生信习惯（红=上调/高，蓝=下调/低），色带未被异常值拉伸",
         "- [ ] 图内文字全英文，无重叠、无截断，图例完整不遮挡数据",
         "- [ ] 若调整过图参数，定稿默认值已回写脚本/CLI 默认",
+        "",
+        "### 6. 命名 WARN 人工确认（七C）",
+        "",
+        "- [ ] 命名 L0 的 WARN 项已逐一确认可接受；FAIL 项必须改名后重生成验收单",
         "",
     ]
 

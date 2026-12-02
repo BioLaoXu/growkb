@@ -9,8 +9,12 @@
 - **Config / Skill Misroute（方案错配）**：未通过 `ws_disco_distill.py` 或 `ws_env_skill_router.py` 绑定合规方案。
 - **Polyglot Script Violation（脚本混写/套脚本）**：单文件混写或动态生成其他语言脚本（Python 写出 `.R`/`.sh`、Bash heredoc 吐 `.R`/`.py`、超过 1 行的 `Rscript -e`/`python3 -c` 内联块），一律 🔴 阻断，要求拆分为独立 `scripts/0X_*.{sh,R,py}`。
 - **Unverified Silent Empty Output（静默空产物）**：`|| true` 后未配对 `test -s` 断言，或合法空结果未写表头哨兵 + `*.skip.txt`、`touch` 空文件交差。
-- **Stat-Plot Coupling（统计绘图耦合）**：统计脚本直接画图，或绘图脚本内写死显著性阈值/重算统计量（阈值必须显式参数化；表命名不强制）。
+- **Stat-Plot Coupling（统计绘图耦合）**：统计脚本直接画图，或绘图脚本内写死显著性阈值/重算统计量（阈值必须显式参数化；表命名须符合 workspace-convention 七C）。
 - **Missing Acceptance Sheet（缺验收单）**：置 `done` 前未生成任务根 `ACCEPTANCE.md`（含单跑复现命令、`[script-warn]` 汇总、图视检结论与产物实效明细）。
+- **Input Semantics Mismatch（跨输入契约制造假象）**：未核验输入语义即建模（TPM/FPKM 喂 DESeq2、人鼠基因组混用、重复不足未降级），一律 🔴 阻断。
+- **Skipped Mid-Work Gate（跳过中途停顿校验）**：统计表出现明显异常却未在中途停顿核查，盲目跑完下游绘图与报告并强行凑结论，一律阻断重做。
+- **Error Surface Bloat（无意义膨胀错误面）**：未使用开关、用户未要求的多余副图、同一数字多处手抄导致矛盾，删减至无损极简后交付。
+- **Meaningless Label Name（无语义标签命名）**：`A`/`A1`/`AAA`/`BBB`/`CCC`/`foo`/`bar` 等作为完整文件名、目录名或主语义词，一律 🔴 阻断；普通词与临时词只 WARN，不阻断。
 
 ## 2. 审查收敛与降噪硬约束（防 50 轮死循环断路器）
 - **轮次硬上限**：单任务 Author ↔ Reviewer 自动交互 **≤ 3 轮**；第 3 轮仍未收敛必须立即熔断置为 `blocked` 交由人类裁决。
@@ -20,7 +24,8 @@
   - 🔴 `Important`：致命错误（仅置信度 ≥ 80 方可提出，必须带精确 `file:line`）；
   - 🟡 `Nit`：非阻断优化建议，**单次审查最多不超过 2 条（Noise Cap ≤ 2）**；
   - 🟣 `Pre-existing`：上游生产目录或历史遗留瑕疵，**严禁归咎于当前任务或阻断交付**。
-- **忽略路径**：忽略 `tables/raw_*`、`figures/*.png`、`.kb/memory/.superseded/**`。
+  - 🟡 `Weak Semantic Token`：`tmp/test/demo/output/fig` 等弱语义词只提醒，不阻断；单次审查最多 2 条。
+- **忽略路径**：忽略 `results/**/raw_*`、`results/logs/**`、`.kb/memory/.superseded/**`；命名 lint 仍独立检查交付图。
 
 ## 3. 风险分级人工审批矩阵（Commit/Report SHA 强绑定）
 | 风险等级 | 典型变更场景 | 所需人工审批数 | 失效规则 |

@@ -33,6 +33,14 @@ updatedAt: 2026-10-26T00:00:00.000Z
 - **分析工作目录**（如 `/data/tmp/cc_*`）可与任务卡分离，用于放中间产物；但**报告 `report.md`、判定 JSON、最终图表必须回写任务卡 `results/`**，temp 目录里的东西不算交付。
 - 违反本门禁 = 违规：发现时立即补建卡并迁移交付物，在 `.meta.yaml` 的 `notes` 记录"先跑后补卡"原因。
 
+## 一B、开工前置语义契约（分析类任务 MUST）
+
+- **目标受众与核心问题**：开工前写明报告读者与要回答的科学问题；需求写目标，约束写**禁止项 / 验收标准**，不得借约束夹带新功能。
+- **工具显式申报**：在 `plan.md` 写明统计/注释/绘图工具及选择理由（如 `DESeq2` / `ChIPseeker` / `ws_table_peek.py`）。
+- **输入语义核验（Input Semantics Gate）**：写代码前核查数值类型（raw count vs TPM/CPM）、物种与注释版本、重复数/批次混杂、上游过滤与转换；数据契约不支持所提问题时先拦截并说明盲区，禁止制造生物学假象。
+- **刻意排除项（Intentionally Left Out）**：在 `plan.md` 写明本次刻意不做/不暴露的内容，缩小错误面。
+- **契约透传**：调用 Subagent / Reviewer 时，把计划、工具、禁止项、刻意排除项原样透传。
+
 ## 二、建目录必须用脚本
 
 - `bash .ws/bin/ws_new_project.sh -b <批次号> -p <产品> [-y <年>] -s <生产目录名>`（或 `-f <生产目录全路径>`；-y 缺省当年）
@@ -115,11 +123,24 @@ ls -1t .inbox/*_dispatch.yaml 2>/dev/null | head -5
 
 - **一语言一文件、一步骤一脚本**：分析脚本全部置于任务 `scripts/` 下按执行顺序编号（`01_*.sh` / `02_*.R` / `03_*.py`），由薄壳 `scripts/run_all.sh`（开头 `set -euo pipefail`，零业务逻辑）按序传参串联。严禁脚本套脚本：禁止 Python 字符串写出 `.R`/`.sh`、禁止 Bash heredoc（`cat << 'EOF'`）吐出 `.R`/`.py`、禁止超过 1 行的 `Rscript -e` / `python3 -c` 内联执行。
 - **独立可单跑**：所有逻辑脚本必须用 optparse/argparse 接收 `--input`/`--output` 类参数，禁硬编码路径——哪一步报错可单独重跑那一步。
-- **统计/可视化分离**：统计脚本只出表、绘图脚本只读表出图，两者必须是独立脚本；每张交付图必须能明确指出消费哪张表（图与其喂图数据同目录同居即视为满足）；绘图脚本不得重算统计量，显著性/阈值过滤必须显式参数化，禁写死魔法数字。表命名自由（`*_sig.txt` 等仅为富集类分析惯例，不强制）。
+- **统计/可视化分离**：统计脚本只出表、绘图脚本只读表出图，两者必须是独立脚本；每张交付图必须能明确指出消费哪张表（图与其喂图数据同目录同居即视为满足）；绘图脚本不得重算统计量，显著性/阈值过滤必须显式参数化，禁写死魔法数字。交付表命名须符合七C；中间临时表放 `results/logs/` 或标 WARN，不进入交付。
 - **results/ 主题同居制**：任务内仍只有 `scripts/` + `results/` 两个子目录；`results/` 内部按分析主题分目录，图与喂图数据同名同居（如 `results/volcano/deg_volcano.txt` + `deg_volcano.png`），日志放 `results/logs/`；纯表类产物放所属主题目录，便于回溯与整包交付。
 - **防御式四层**：① 输入与必需列 fail-fast（`[script-error] <脚本>: <问题> -> <修法>`，退出码 1）；② 计算前守卫（全零行/方差 0/样本 <2 → `[script-warn]` 跳过并计数）；③ 合法空结果物化为带表头哨兵 + `*.skip.txt`（禁 `touch` 空产物、禁无配对 `test -s` 的 `|| true`）；④ R 取 CLI 参数一律 `opt[["原名"]]`，禁 `opt$` 部分匹配。
 - **R 环境单源**：`.libPaths()` 只允许出现在 `env.R`（任务级或 `.kb/code/R/env.R`）；业务脚本头 `source(file.path(dirname(this.path()), "env.R"))`。
 - **双道验收**：置 `done` 前必须 `python3 .ws/bin/ws_script_lint.py --target-dir <任务>/scripts` 全绿，并用 `python3 .ws/bin/ws_acceptance.py --task-dir <任务>` 生成任务根 `ACCEPTANCE.md`（Gate1 = Agent 自验收含图视检结论，Gate2 = 人工核查单）；缺单禁止 seal。
+
+## 七C、交付命名规范（MUST，新任务/重做任务）
+
+- **语义充分性**：名称须能看出分析对象 + 范围/动作/产物类型；至少含一个标准分析域词，再含一个范围、动作或层级词。
+- **硬禁无语义标签**：`A`/`A1`/`AAA`/`BBB`/`CCC`/`foo`/`bar` 等作为完整文件名、目录名或主语义词时阻断；样本 ID 只能在有分析域时作范围（如 `qc_fastq.A1.stats.txt`）。
+- **弱语义词只 WARN**：`tmp`/`test`/`demo`/`example`/`output`/`result`/`data`/`fig`/`table`/`plot` 等可出现在组合命名中，但不得作为唯一语义来源。
+- **格式**：脚本 `NN_<domain>_<action>[_<scope>].{sh,R,py}` 或 `run_all.sh`；表 `<domain>[.<scope>][.<method>].<tier或产物类型>.txt`（tier 推荐 `total/sig/summary/matrix/stats/counts`，带域简写如 `tmp_qc_fastq.summary.txt` 允许）；图 `<domain>[.<scope>.<plot_type>][_modifier].{png,pdf}`（带域简写如 `demo_peak_overlap.png` 允许）；结果目录 `results/<domain>[.<scope>]/`。
+- **检查器**：`python3 .ws/bin/ws_naming_lint.py --task-dir <任务>`；error=0 才可交付，WARN 需人工确认可接受。
+
+## 七D、中途停顿门禁（MUST）
+
+- 统计表产出后、大规模绘图与写报告前必须停顿复核：方向是否紧扣客户核心问题、核心显著数/上下调分布是否合理、是否全程遵守禁止项与刻意排除项。
+- 未通过复核不得进入绘图与报告；明显异常（全 0 显著、方向反常）须先记录盲区或与用户确认，禁止强行凑结论。
 
 ## 八、不可变约定
 
