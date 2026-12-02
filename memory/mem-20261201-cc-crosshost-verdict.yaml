@@ -1,0 +1,21 @@
+id: mem-20261201-cc-crosshost-verdict
+type: workflow
+scope: cc
+task: 20261201_cc-low-maprate
+trigger:
+- 污染判定 跨物种 闭环验证 最佳污染源 样本混淆 索引串漏 果蝇 小鼠
+content: 污染排查定案：以外源丰度最佳层（contig）物种 + 闭环回比率为准；闭环 >=10% 且来源为跨物种时按样本混淆/索引串漏处置（查建库索引与上机记录），而非简单微生物污染。kmer
+  层多物种混杂命中不单独定案；用户裁定来源优先级时以裁定为准，报告中不引入被排除的候选。
+evidence: cc references/decision.md 处置矩阵；HCC 闭环比对与 contig 归属表
+superseded: null
+retrieved_hits: 0
+applied_tasks:
+- 20261201_cc-low-maprate
+memory_strength: 1.0
+half_life_days: 90.0
+counterfactual_verified: false
+created_epoch: 1796109502.31
+status: formal
+created_at: '2026-12-01T07:18:22Z'
+expiration: '2027-05-30'
+promoted_at: '2026-12-01T07:18:55Z'

@@ -1,0 +1,25 @@
+id: mem-peak-seq-flank-scope
+type: gotcha
+scope: chip
+task: peak-sequence-extraction
+trigger:
+- peak序列提取
+- 提取范围确认
+- 基因上下游flank
+- bedtools getfasta
+content: 从按 peak 本体提取改为按基因区间上下游各 500bp 提取，原因：客户实际口径是基因体加 flank 而非峰区本体；坐标直接取输入注释表已有的
+  geneStart/geneEnd 加减 flank，无需另查 GTF。开工前必须先确认范围是峰本体、summit 窗口还是基因区间加 flank。
+evidence: 客户后续澄清：要求按基因区间上下游各 500bp 提取（非 peak 本体）
+superseded: null
+retrieved_hits: 0
+applied_tasks:
+- peak-sequence-extraction
+memory_strength: 1.0
+half_life_days: 90.0
+counterfactual_verified: false
+created_epoch: 1794982101.41
+status: staging
+created_at: '2026-11-18T06:08:21Z'
+expiration: '2027-05-17'
+deleted_at: '2026-11-19T06:06:13Z'
+delete_reason: 客户最终澄清口径为 peak 区间上下游各 500bp（约 1209bp），非基因区间上下游 500bp；旧条目内容有误，删除后重建
