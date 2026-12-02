@@ -192,6 +192,18 @@ notes: promoter 定义为 TSS±3kb   # 可选：卡点/特殊口径
 | limitTime | deadline | 可选 |
 | bioinforId | （建议 workbuddy 自行留存，回执按 contractNo+batch+taskId 对账） | — |
 
+### 5.1b 附件投递（2026-12-02 新增）
+
+pwb 侧 request 可携带附件（需求文档 word/ppt/markdown/表格/图片等）。约定：
+
+- 附件正本在 `<workspace_root>/attachments/<contract>/<日期>_<指纹>/<原文件名>`
+  （pwb SFTP 二进制上传，上传后逐字节核验）；
+- 信息卡新增 `attachments:` 清单（`name` 原名 / `path` 服务器绝对路径 / `size` 字节数）；
+- 受理动作：按「输入软链不拷贝」红线，把每个 `attachments[].path`
+  软链进任务目录（`ln -s`，命名 `input.<原文件名>`），并写进受理回执；
+- attachments/ 是暂存正本，受理后**不删除不移动**（归档清理由 pwb 侧后续做）；
+- 通道 B（ws_dispatch.sh）暂不支持附件，pwb 侧已拦截。
+
 ### 5.2 服务器侧 CodeBuddy 的受理动作（你不需要做，仅供了解）
 
 1. 校验 batch/contract/product 与生产目录（对不上先问，不猜）
