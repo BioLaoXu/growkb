@@ -23,3 +23,9 @@ ima-export/
 .snakemake/
 hcc_run.log
 hs_err_pid*.log
+# 客户附件与本地 IDE 设置，不入库
+attachments/
+.vscode/
+.codebuddy/settings.json
+*.doc
+*.docx
