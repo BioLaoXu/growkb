@@ -1,0 +1,24 @@
+id: mem-20261202-hook-dispatch-001
+type: workflow
+scope: workspace
+task: 20261202_agent-rules-upgrade
+trigger:
+- Hook接线
+- 封印内核
+- 守卫扩展
+- dispatcher
+- PreToolUse
+content: 封印内核不可改时，用独立 dispatcher 子进程串联原守卫与新守卫：先执行原守卫，拦截则原样返回；放行后再跑新守卫；两者均放行才 allow。配置模板提交
+  example，本机 settings 保持忽略。
+evidence: .ws/bin/ws_hooks_dispatch.py,.codebuddy/settings.example.json,.ws/bin/ws_guard_hook.py
+superseded: null
+retrieved_hits: 1
+applied_tasks:
+- 20261202_agent-rules-upgrade
+memory_strength: 1.0
+half_life_days: 90.0
+counterfactual_verified: true
+created_epoch: 1796208265.44
+status: formal
+created_at: '2026-12-02T10:44:25Z'
+expiration: '2027-05-31'

@@ -55,3 +55,6 @@
 ## 2026-12-02 — --help
 - 变更文件：6
 
+## 2026-12-02 — fix(memory): update hook tool-name memory
+- 变更文件：2
+
