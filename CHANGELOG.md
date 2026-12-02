@@ -49,3 +49,6 @@
 ## 2026-11-08 — feat: 接入 v4 harness——DisCo 三层技能包 mouse-peak-anno-promoter（SKILL/plan_skeleton/references/scripts）+ m1/m2 假设图记忆 + promoter_ratio.R 与 kb_tsv_stats.py 绑定代码 + 全库真实合同号脱敏（92512126902/XJYF-*/SP* → demo_*）
 - 变更文件：14
 
+## 2026-12-02 — feat(ws): shared R base (env.R/common.R) + script hygiene & dual-gate acceptance spec
+- 变更文件：4
+

@@ -1,0 +1,22 @@
+id: mem-20261202-chipseeker-coord-scope
+type: gotcha
+scope: chip
+task: 20261130_anxa1-igsf8-peak-v2
+trigger:
+- ChIPseeker注释表geneStart geneEnd与GTF不一致
+- peak注释基因坐标核验口径
+content: ChIPseeker annotatePeak 输出的 geneStart/geneEnd 不总是 gene union 范围：有的表取最近 TSS
+  转录本范围（与 GTF transcript 行一致），有的表取 gene 行范围。与 GTF 核验时先按 transcriptId 匹配 transcript
+  行，不一致再比对 gene 行；不能因与 GTF gene 行不同就判定提取错误——peak 的 start/end 坐标列本来就不依赖 GTF。
+evidence: 两个项目的 ChIPseeker 注释表分别呈现 transcript 范围与 gene 行范围，任务复查记录
+superseded: null
+retrieved_hits: 0
+applied_tasks:
+- 20261130_anxa1-igsf8-peak-v2
+memory_strength: 1.0
+half_life_days: 90.0
+counterfactual_verified: false
+created_epoch: 1796193232.03
+status: formal
+created_at: '2026-12-02T06:33:52Z'
+expiration: '2027-05-31'

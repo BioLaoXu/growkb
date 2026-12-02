@@ -1,0 +1,24 @@
+id: mem-20261202-peak-flank-seq-sop
+type: workflow
+scope: chip
+task: 20261202_carm1-peak-seq
+trigger:
+- peak上下游序列提取
+- b flank N bp
+- bedtools getfasta peak
+- peak序列坐标复查
+content: 提取 peak 区间上下游各 N bp 序列：只用 peak 表 start/end（1-based 闭区间），不用 geneStart/geneEnd；flank=[start-N,end+N]
+  转 BED 0-based 起点减 1；染色体命名对 peak 表/GTF/FASTA .fai 三方核验一致。复查做双保险：peak 本体单独 getfasta
+  得 core，验证 core 精确嵌于 flank 第 N+1 位起的 width bp，并验证提取区间不等于基因区间上下各 N bp，防止误取基因坐标。
+evidence: CD9 peak±500bp v3 先例；ANXA1/IGSF8 与 CARM1 两次独立复用，各 14 项交叉复查全 PASS
+superseded: null
+retrieved_hits: 0
+applied_tasks:
+- 20261202_carm1-peak-seq
+memory_strength: 1.0
+half_life_days: 90.0
+counterfactual_verified: false
+created_epoch: 1796193232.3
+status: formal
+created_at: '2026-12-02T06:33:52Z'
+expiration: '2027-05-31'
