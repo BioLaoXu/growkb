@@ -19,6 +19,7 @@ from ws_naming_lint import is_label, split_tokens  # noqa: E402
 
 WRITE_TOOLS = {
     "write_to_file", "write_file", "edit_file", "replace_in_file", "str_replace_editor",
+    "Write", "Edit", "Bash",
 }
 PATH_KEYS = ("filePath", "target_file", "file_path", "filepath", "path")
 SCRIPT_EXTS = {".sh", ".r", ".py"}

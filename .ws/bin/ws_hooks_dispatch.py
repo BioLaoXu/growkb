@@ -14,6 +14,11 @@ from pathlib import Path
 from typing import Any, Dict, Tuple
 
 BIN_DIR = Path(__file__).resolve().parent
+TOOL_NAME_ALIASES = {
+    "Write": "write_to_file",
+    "Edit": "replace_in_file",
+    "Bash": "execute_bash",
+}
 
 
 def _load_payload(text: str) -> Dict[str, Any]:
@@ -81,7 +86,8 @@ def main() -> int:
                 tool_input = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
                 break
 
-    hook_args = ["pre-tool-use", "--tool-name", tool_name, "--tool-input", tool_input]
+    canonical_tool = TOOL_NAME_ALIASES.get(tool_name, tool_name)
+    hook_args = ["pre-tool-use", "--tool-name", canonical_tool, "--tool-input", tool_input]
 
     rc, out, payload = _run("ws_guard_hook.py", hook_args, raw)
     if _blocked(rc, payload):

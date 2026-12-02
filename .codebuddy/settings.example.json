@@ -26,7 +26,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "write_to_file|edit_file|replace_in_file|execute_command|execute_bash|bash",
+        "matcher": "Write|Edit|Bash",
         "hooks": [
           {
             "type": "command",
