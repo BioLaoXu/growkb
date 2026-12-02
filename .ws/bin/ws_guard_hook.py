@@ -27,6 +27,63 @@ FORBIDDEN_READ_WRITE_PATTERNS = (
 )
 
 
+def check_script_hygiene_violation(tool_name: str, params: dict, raw_str: str = ""):
+    """workspace 铁律守卫：拦截 scripts/ 与 .kb/code/ 中的多语言混写、脚本套脚本及已知 R 反模式。
+
+    对应 .codebuddy/rules/workspace-convention.md 七B 节与 REVIEW.md Polyglot Script Violation。
+    """
+    if tool_name not in ("write_to_file", "edit_file", "replace_in_file"):
+        return None
+    target = ""
+    for k in ("filePath", "target_file", "file_path", "path"):
+        if params.get(k):
+            target = str(params[k])
+            break
+    content = ""
+    for k in ("content", "CodeContent", "code"):
+        if params.get(k):
+            content = str(params[k])
+            break
+    if not content:
+        content = raw_str
+    if not target or not content:
+        return None
+    norm = target.replace("\\", "/")
+    if "/scripts/" not in norm and "/.kb/code/" not in norm:
+        return None
+
+    # 1. Python 禁吐 .R/.sh；内嵌 R 强特征（>=2 条同现才拦，防注释/路径字符串误伤）
+    if norm.endswith(".py"):
+        if re.search(r"""(?:open|write_text|writeLines)\s*\([^)]*\.(?:R|r|sh)['"]""", content):
+            return ("Polyglot Guard: .py must NOT generate .R/.sh files. "
+                    "Create standalone scripts in scripts/. (workspace-convention 七B)")
+        r_isms = len(re.findall(
+            r"library\([A-Za-z][A-Za-z0-9_.]*\)|ggplot\(|<- function\(|suppressPackageStartupMessages\(",
+            content))
+        if r_isms >= 2:
+            return (f"Polyglot Guard: {r_isms} R constructs inside .py. "
+                    "Split R logic into scripts/0X_*.R. (workspace-convention 七B)")
+
+    # 2. Shell 禁 heredoc 吐 .R/.py、禁多行内联 -e/-c
+    if norm.endswith(".sh"):
+        if re.search(r"cat\s*<<\s*['\"]?\w+['\"]?\s*>\s*\S+\.(?:R|r|py)", content):
+            return ("Polyglot Guard: Bash heredoc generating .R/.py is forbidden. "
+                    "Write standalone files directly. (workspace-convention 七B)")
+        if re.search(r"(?:python3?\s+-c|Rscript\s+-e)\s+['\"][^'\"]*\n[^'\"]*['\"]", content):
+            return ("Polyglot Guard: Multi-line inline python -c / Rscript -e is forbidden. "
+                    "Move logic into standalone scripts. (workspace-convention 七B)")
+
+    # 3. R 禁 inline .libPaths（env.R 豁免）与 opt$ 部分匹配
+    if norm.lower().endswith(".r"):
+        if ".libPaths(" in content and not norm.lower().endswith("env.r"):
+            return ("R Standard Guard (8.7.1): inline .libPaths() is forbidden. "
+                    "Source env.R via dirname(this.path()) instead.")
+        if re.search(r"\bopt\$[A-Za-z][A-Za-z0-9_]*", content):
+            return ('R Standard Guard (13#19): opt$ partial matching is forbidden. '
+                    'Use exact opt[["param-name"]].')
+    return None
+
+
 def handle_session_start(ws_root: Path) -> None:
     inbox_dir = ws_root / ".inbox"
     projects_dir = ws_root / "projects"
@@ -128,6 +185,13 @@ def handle_pre_tool_use(tool_name: str, tool_input_json: str) -> None:
                 "decision": "block",
                 "reason": "Shell redirection into META.yaml is forbidden. Use '.ws/bin/ws_meta.py'.",
             }))
+            sys.exit(2)
+
+    # 5. 脚本卫生守卫：多语言混写 / 脚本套脚本 / R 反模式（workspace-convention 七B）
+    if tool_name in _write_tools:
+        _viol = check_script_hygiene_violation(tool_name, params, raw_str)
+        if _viol:
+            print(json.dumps({"ok": False, "decision": "block", "reason": _viol}))
             sys.exit(2)
 
     print(json.dumps({"ok": True, "decision": "allow"}))

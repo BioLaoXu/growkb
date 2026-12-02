@@ -111,6 +111,16 @@ ls -1t .inbox/*_dispatch.yaml 2>/dev/null | head -5
 6. 信息卡字段有歧义（如 slug 撞名、产品未知）时**先问再建**，不要自作主张。
 7. **用户未贴卡、直接给生产路径时同样适用本节**：批次号从路径解析（`SP\d+`），产品从路径/用户说明推断；解析不出先问，禁止以"没有信息卡"为由跳过建卡（见第一节 A 门禁）。
 
+## 七B、脚本独立性与双道验收铁律（MUST）
+
+- **一语言一文件、一步骤一脚本**：分析脚本全部置于任务 `scripts/` 下按执行顺序编号（`01_*.sh` / `02_*.R` / `03_*.py`），由薄壳 `scripts/run_all.sh`（开头 `set -euo pipefail`，零业务逻辑）按序传参串联。严禁脚本套脚本：禁止 Python 字符串写出 `.R`/`.sh`、禁止 Bash heredoc（`cat << 'EOF'`）吐出 `.R`/`.py`、禁止超过 1 行的 `Rscript -e` / `python3 -c` 内联执行。
+- **独立可单跑**：所有逻辑脚本必须用 optparse/argparse 接收 `--input`/`--output` 类参数，禁硬编码路径——哪一步报错可单独重跑那一步。
+- **统计/可视化分离**：统计脚本只出表、绘图脚本只读表出图，两者必须是独立脚本；每张交付图必须能明确指出消费哪张表（图与其喂图数据同目录同居即视为满足）；绘图脚本不得重算统计量，显著性/阈值过滤必须显式参数化，禁写死魔法数字。表命名自由（`*_sig.txt` 等仅为富集类分析惯例，不强制）。
+- **results/ 主题同居制**：任务内仍只有 `scripts/` + `results/` 两个子目录；`results/` 内部按分析主题分目录，图与喂图数据同名同居（如 `results/volcano/deg_volcano.txt` + `deg_volcano.png`），日志放 `results/logs/`；纯表类产物放所属主题目录，便于回溯与整包交付。
+- **防御式四层**：① 输入与必需列 fail-fast（`[script-error] <脚本>: <问题> -> <修法>`，退出码 1）；② 计算前守卫（全零行/方差 0/样本 <2 → `[script-warn]` 跳过并计数）；③ 合法空结果物化为带表头哨兵 + `*.skip.txt`（禁 `touch` 空产物、禁无配对 `test -s` 的 `|| true`）；④ R 取 CLI 参数一律 `opt[["原名"]]`，禁 `opt$` 部分匹配。
+- **R 环境单源**：`.libPaths()` 只允许出现在 `env.R`（任务级或 `.kb/code/R/env.R`）；业务脚本头 `source(file.path(dirname(this.path()), "env.R"))`。
+- **双道验收**：置 `done` 前必须 `python3 .ws/bin/ws_script_lint.py --target-dir <任务>/scripts` 全绿，并用 `python3 .ws/bin/ws_acceptance.py --task-dir <任务>` 生成任务根 `ACCEPTANCE.md`（Gate1 = Agent 自验收含图视检结论，Gate2 = 人工核查单）；缺单禁止 seal。
+
 ## 八、不可变约定
 
 - 已 `done`/`delivered` 的产物**不得覆盖**；重做建 `<日期>_<slug>-v2` 新任务。

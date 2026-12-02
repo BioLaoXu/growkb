@@ -7,6 +7,10 @@
 - **Plan Lock Violation（计划结构篡改）**：命中锁死技能（`LOCKED_EXPLOITATION`）时，擅自增删或重排 `plan.md` 标准步骤，或弃用绑定的 `.kb/code/` 函数。
 - **Scientific Threshold Degradation（静默降标）**：将未校正 `pvalue < 0.05` 冒充 `FDR/padj < 0.05`，或未经人工确认擅自剔除样本。
 - **Config / Skill Misroute（方案错配）**：未通过 `ws_disco_distill.py` 或 `ws_env_skill_router.py` 绑定合规方案。
+- **Polyglot Script Violation（脚本混写/套脚本）**：单文件混写或动态生成其他语言脚本（Python 写出 `.R`/`.sh`、Bash heredoc 吐 `.R`/`.py`、超过 1 行的 `Rscript -e`/`python3 -c` 内联块），一律 🔴 阻断，要求拆分为独立 `scripts/0X_*.{sh,R,py}`。
+- **Unverified Silent Empty Output（静默空产物）**：`|| true` 后未配对 `test -s` 断言，或合法空结果未写表头哨兵 + `*.skip.txt`、`touch` 空文件交差。
+- **Stat-Plot Coupling（统计绘图耦合）**：统计脚本直接画图，或绘图脚本内写死显著性阈值/重算统计量（阈值必须显式参数化；表命名不强制）。
+- **Missing Acceptance Sheet（缺验收单）**：置 `done` 前未生成任务根 `ACCEPTANCE.md`（含单跑复现命令、`[script-warn]` 汇总、图视检结论与产物实效明细）。
 
 ## 2. 审查收敛与降噪硬约束（防 50 轮死循环断路器）
 - **轮次硬上限**：单任务 Author ↔ Reviewer 自动交互 **≤ 3 轮**；第 3 轮仍未收敛必须立即熔断置为 `blocked` 交由人类裁决。

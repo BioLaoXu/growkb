@@ -102,7 +102,7 @@ trap cleanup EXIT
 for t in "${tasks[@]}"; do
   # 排除已有的包：否则重打一次会把上次的包再压进去，越打越大（自我嵌套）
   (cd "$WS_ROOT" && find "${t#$WS_ROOT/}" -type f \
-      ! -name '.meta.yaml' ! -name 'report.md' \
+      ! -name '.meta.yaml' ! -name 'report.md' ! -name 'ACCEPTANCE.md' \
       ! -name '*.tar.gz' ! -name '*.zip' -print0) >> "$list"
 done
 nfile=$(tr -cd '\0' < "$list" | wc -c)
@@ -124,7 +124,7 @@ else
   for t in "${tasks[@]}"; do
     dest="$tmpdir/$(basename "$t")"
     mkdir -p "$dest"
-    (cd "$t" && find . -type f ! -name '.meta.yaml' ! -name 'report.md' \
+    (cd "$t" && find . -type f ! -name '.meta.yaml' ! -name 'report.md' ! -name 'ACCEPTANCE.md' \
         ! -name '*.tar.gz' ! -name '*.zip' \
         -exec cp -p --parents {} "$dest/" \;)
   done
