@@ -1,0 +1,25 @@
+id: mem-20261203-cc-artifact-policy-001
+type: workflow
+scope: workspace
+task: 20261203_cc-artifact-policy
+trigger:
+- CC skill
+- 污染排查
+- 产物同步
+- 统计可视化
+- temp清理
+- 7天
+content: CC 类外部流程的统计表、汇总与可视化应同步到任务卡 results/ 并保留原流程子目录结构，不加统一层；FASTQ/BAM/FASTA/index
+  等大文件留 temp。清理用 dry-run 列出 SAFE/UNBACKED/ACTIVE，7 天阈值，必须用户点名确认后删除。
+evidence: /home/xufa/.codebuddy/skills/cc/SKILL.md,/home/xufa/.codebuddy/skills/cc/scripts/cc_artifacts.py
+superseded: null
+retrieved_hits: 0
+applied_tasks:
+- 20261203_cc-artifact-policy
+memory_strength: 1.0
+half_life_days: 90.0
+counterfactual_verified: true
+created_epoch: 1796261482.31
+status: formal
+created_at: '2026-12-03T01:31:22Z'
+expiration: '2027-06-01'

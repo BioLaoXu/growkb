@@ -58,3 +58,6 @@
 ## 2026-12-02 — fix(memory): update hook tool-name memory
 - 变更文件：2
 
+## 2026-12-03 — feat(memory): add cc artifact policy task memory
+- 变更文件：1
+
