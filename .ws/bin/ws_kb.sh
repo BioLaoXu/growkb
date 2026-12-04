@@ -75,7 +75,7 @@ if os.path.isdir(code_r):
                 k += 1
         except Exception:
             pass
-        rows['r'].append((n.group(1) if n else fn[:-2], theme,
+        rows['r'].append((n.group(1) if n else os.path.basename(p)[:-2], theme,
                           title or '（缺 title）',
                           ' '.join(sig_text.split()) if sig_text else '', rel(p)))
 
@@ -87,7 +87,7 @@ if os.path.isdir(code_py):
         n = re.search(r'^def\s+(\w+)\s*\(([^)]*)\)', text, re.M)
         d = re.search(r'"""(.*?)"""', text, re.S)
         first = d.group(1).strip().split('\n')[0] if d else '（缺 docstring）'
-        rows['py'].append((n.group(1) if n else fn[:-3], theme, first,
+        rows['py'].append((n.group(1) if n else os.path.basename(p)[:-3], theme, first,
                            n.group(2).strip() if n else '', rel(p)))
 
 for lang, sub in (('R', os.path.join(kb, 'cli', 'R')),
