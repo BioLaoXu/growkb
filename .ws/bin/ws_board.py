@@ -25,7 +25,6 @@ PORT = 8792
 BIND = '127.0.0.1'   # 2026-12-09 回滚：写接口无鉴权，不得暴露局域网（BUG-04）；如需直连须先加 Token
 INBOX = os.path.join(ROOT, '.inbox')
 TRASH = os.path.join(ROOT, '.trash')
-TODAY = datetime.date.today().strftime('%Y%m%d')
 
 def run(args):
     r = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, timeout=600)
@@ -36,7 +35,8 @@ def accepted_receipts():
     """从 .outbox 回执反查：哪些任务已写过 accepted 回执。"""
     done = set()
     for p in glob.glob(os.path.join(ROOT, '.outbox', '*_accepted.yaml')):
-        m = re.search(r'^taskPath:\s*(.+)$', open(p, encoding='utf-8').read(), re.M)
+        with open(p, encoding='utf-8') as fh:
+            m = re.search(r'^taskPath:\s*(.+)$', fh.read(), re.M)
         if m:
             done.add(m.group(1).strip())
     return done
@@ -69,7 +69,8 @@ def list_cards():
         if tp and os.path.isdir(tdir):
             mp = os.path.join(tdir, '.meta.yaml')
             if os.path.isfile(mp):
-                m = re.search(r'^status:\s*(\S+)', open(mp, encoding='utf-8').read(), re.M)
+                with open(mp, encoding='utf-8') as fh:
+                    m = re.search(r'^status:\s*(\S+)', fh.read(), re.M)
                 st = m.group(1) if m else None
         c['task_status'] = st
         # 对账：卡无 taskPath 时按 slug 匹配已有任务（会话受理未归档的情况）
@@ -171,13 +172,20 @@ class Handler(SimpleHTTPRequestHandler):
             tasks = scan_tasks(); cards, auto_archived = list_cards()
             ov = overview(tasks, cards); ov['auto_archived'] = auto_archived
             smap = os.path.join(ROOT, '.ws', 'session_map.json')
-            sessions = json.load(open(smap, encoding='utf-8')) if os.path.isfile(smap) else {}
+            sessions = {}
+            if os.path.isfile(smap):
+                with open(smap, encoding='utf-8') as fh:
+                    sessions = json.load(fh)
             return self._json({'tasks':tasks,'cards':cards,'trash':self.trash_list(),
                                'overview':ov, 'sessions':sessions,
                                'server_time':datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')})
         if path == '/api/help':
             hp = os.path.join(ROOT, '.ws/board/help.md')
-            md = open(hp, encoding='utf-8').read() if os.path.isfile(hp) else '# 帮助文档缺失'
+            if os.path.isfile(hp):
+                with open(hp, encoding='utf-8') as fh:
+                    md = fh.read()
+            else:
+                md = '# 帮助文档缺失'
             return self._json({'html': md2html(md)})
         if path == '/':
             self.path = '/.ws/board/index.html'
@@ -239,12 +247,14 @@ class Handler(SimpleHTTPRequestHandler):
         if not value:
             return {'ok':False,'error':'值不能为空'}
         mp = os.path.join(tdir,'.meta.yaml')
-        s = open(mp, encoding='utf-8').read()
+        with open(mp, encoding='utf-8') as fh:
+            s = fh.read()
         if re.search(r'^%s:' % field, s, re.M):
             s = re.sub(r'^%s:.*$' % field, '%s: %s' % (field, value), s, flags=re.M)
         else:
             s = s.replace('updated:', '%s: %s\nupdated:' % (field, value), 1)
-        open(mp,'w',encoding='utf-8').write(s)
+        with open(mp,'w',encoding='utf-8') as fh:
+            fh.write(s)
         subprocess.run(['bash',ROOT+'/.ws/bin/ws_index.sh'], cwd=ROOT, capture_output=True)
         return {'ok':True,'note':'%s 已更新为 %s' % (field, value)}
 
@@ -260,15 +270,17 @@ class Handler(SimpleHTTPRequestHandler):
         mp = os.path.join(tdir,'.meta.yaml')
         if not os.path.isfile(mp):
             return {'ok':False,'error':'缺 .meta.yaml，拒绝删除非标准目录'}
-        st = re.search(r'^status:\s*(\S+)', open(mp, encoding='utf-8').read(), re.M)
-        st = st.group(1) if st else '?'
+        with open(mp, encoding='utf-8') as fh:
+            m = re.search(r'^status:\s*(\S+)', fh.read(), re.M)
+        st = m.group(1) if m else '?'
         if st != 'planned':
             return {'ok':False,'error':'任务状态为 %s（已开工/已交付），不允许删除；'
                     '如需弃用请先人工确认' % st}
         os.makedirs(TRASH, exist_ok=True)
         dst = os.path.join(TRASH, datetime.datetime.now().strftime('%Y%m%d_%H%M%S_') + os.path.basename(tp))
         shutil.move(tdir, dst)
-        open(os.path.join(dst, '.origin'), 'w', encoding='utf-8').write(tp)
+        with open(os.path.join(dst, '.origin'), 'w', encoding='utf-8') as fh:
+            fh.write(tp)
         subprocess.run(['bash',ROOT+'/.ws/bin/ws_index.sh'], cwd=ROOT, capture_output=True)
         return {'ok':True,'note':'已移入回收站 %s（未真删）' % dst}
 
@@ -288,17 +300,22 @@ class Handler(SimpleHTTPRequestHandler):
         rc, out = run(args)
         if rc: return {'ok':False,'error':'发起失败','log':out}
         # 补可选字段 species / sample_batch 到新任务 META
-        proj_rel = 'projects/%s/%s' % (datetime.date.today().year, b['batch'])
+        # 跨年任务按卡片 date 推导年份（BUG-18），无/非法时回退当年
+        d = str(b.get('date') or '')
+        year = d[:4] if re.match(r'^\d{4}', d) else datetime.date.today().year
+        proj_rel = 'projects/%s/%s' % (year, b['batch'])
         created = None
         for tdir in sorted(glob.glob(os.path.join(ROOT,proj_rel,'*'+(b.get('slug') or '*'))),
                            key=os.path.getmtime)[-1:]:
             mp = os.path.join(tdir,'.meta.yaml')
             if os.path.isfile(mp):
-                s = open(mp, encoding='utf-8').read()
+                with open(mp, encoding='utf-8') as fh:
+                    s = fh.read()
                 for k in ('species','sample_batch'):
                     if b.get(k):
                         s = re.sub(r'^%s:.*$' % k, '%s: %s' % (k, b[k]), s, flags=re.M)
-                open(mp,'w',encoding='utf-8').write(s)
+                with open(mp,'w',encoding='utf-8') as fh:
+                    fh.write(s)
             created = tdir
         subprocess.run(['bash',ROOT+'/.ws/bin/ws_index.sh'], cwd=ROOT, capture_output=True)
         return {'ok':True,'taskPath':created.replace(ROOT+'/', '') if created else None,
@@ -349,7 +366,8 @@ class Handler(SimpleHTTPRequestHandler):
             if not sd:
                 pp = os.path.join(ROOT, os.path.dirname(tp), '.project.yaml')
                 if os.path.isfile(pp):
-                    mm = re.search(r'^source_dir:\s*(.+?)\s*(?:#.*)?$', open(pp, encoding='utf-8').read(), re.M)
+                    with open(pp, encoding='utf-8') as fh:
+                        mm = re.search(r'^source_dir:\s*(.+?)\s*(?:#.*)?$', fh.read(), re.M)
                     sd = mm.group(1).strip().strip(chr(39)).strip(chr(34)) if mm else ''
             env = {'source_dir': sd or None, 'source_dir_exists': bool(sd and os.path.isdir(sd))}
             for rel in ('sample.txt', 'group.txt', 'config.yaml'):
@@ -418,7 +436,10 @@ class Handler(SimpleHTTPRequestHandler):
             if not os.path.isdir(d):
                 continue
             of = os.path.join(d, '.origin')
-            origin = open(of, encoding='utf-8').read().strip() if os.path.isfile(of) else ''
+            origin = ''
+            if os.path.isfile(of):
+                with open(of, encoding='utf-8') as fh:
+                    origin = fh.read().strip()
             out.append({'name': os.path.basename(d), 'origin': origin})
         return out
 
@@ -428,7 +449,8 @@ class Handler(SimpleHTTPRequestHandler):
         of = os.path.join(src, '.origin')
         if not name or not os.path.isdir(src) or not os.path.isfile(of):
             return {'ok': False, 'error': '回收站条目不存在或缺 .origin：' + name}
-        origin = open(of, encoding='utf-8').read().strip()
+        with open(of, encoding='utf-8') as fh:
+            origin = fh.read().strip()
         target = os.path.join(ROOT, origin)
         if os.path.exists(target):
             return {'ok': False, 'error': '原位置已被占用：' + origin}

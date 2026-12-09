@@ -221,10 +221,11 @@ def search(data, batch=None, query=None, limit=20):
         if not match(e, batch, query):
             continue
         # 排序主键 = 目标批次命中数（真正做该批次的会话会远高于"顺带提到"的）；
-        # 次键 = 任务卡命中总数；再按日期新的在前
+        # 次键 = 任务卡命中总数；三键 = 日期新的在前（BUG-17，两步稳定排序）
         score = (e['batches'].get(batch, 0) if batch else 0)
         out.append((score, sum(e['tasks'].values()), e))
-    out.sort(key=lambda x: (-x[0], -x[1], x[2]['date']))
+    out.sort(key=lambda x: x[2]['date'], reverse=True)
+    out.sort(key=lambda x: (-x[0], -x[1]))
     return [e for _, _, e in out[:limit]]
 
 

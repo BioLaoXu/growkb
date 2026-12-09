@@ -138,6 +138,7 @@ def scan(root):
                 'updated': meta.get('updated') or '',
                 'packed': deliver.get('packed') or '',
                 'synced_to': deliver.get('synced_to') or '',
+                'sessions': meta.get('sessions') or [],
             })
             if project_rel:
                 proj = projects.setdefault(project_rel, {
