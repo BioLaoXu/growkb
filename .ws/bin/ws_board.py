@@ -44,7 +44,7 @@ def accepted_receipts():
 def scan_tasks():
     _, tasks = scan(ROOT)
     keys = ('task_id','rel_path','project_rel','contract','batch','status',
-            'packed','updated','product','species','request','methods')
+            'packed','updated','product','species','request','methods','sessions')
     out = []
     accepted = accepted_receipts()
     for t in tasks:
@@ -53,6 +53,47 @@ def scan_tasks():
         d['receipt_accepted'] = (t.get('rel_path') or '') in accepted
         out.append(d)
     return out
+
+def build_sessions(tasks):
+    """BUG-13：三路会话聚合（按 task_id 键控，输出形状与旧 session_map 一致）：
+    优先级 .meta.yaml 烙印 > session_index.json > session_map.json 兜底；
+    按会话 ID 去重、日期降序。索引过期检查仅 os.stat（ensure auto=True）。"""
+    merged = {}
+    smap = os.path.join(ROOT, '.ws', 'session_map.json')
+    if os.path.isfile(smap):
+        try:
+            with open(smap, encoding='utf-8') as fh:
+                for tid, lst in (json.load(fh) or {}).items():
+                    if not isinstance(lst, list):
+                        continue
+                    for s in lst:
+                        if isinstance(s, dict) and s.get('id'):
+                            merged.setdefault(tid, {})[s['id']] = {
+                                'id': s['id'], 'date': s.get('date') or '',
+                                'title': s.get('title') or ''}
+        except Exception:
+            pass
+    try:
+        import ws_session_index as wsi
+        data = wsi.ensure(auto=True) or {}
+        for e in (data.get('sessions') or {}).values():
+            item = {'id': e.get('id') or '', 'date': e.get('date') or '',
+                    'title': e.get('title') or ''}
+            if not item['id']:
+                continue
+            for tid in (e.get('tasks') or {}):
+                merged.setdefault(tid, {}).setdefault(item['id'], item)
+    except Exception:
+        pass
+    for t in tasks:
+        for s in (t.get('sessions') or []):
+            if isinstance(s, dict) and s.get('id'):
+                merged.setdefault(t.get('task_id') or '', {})[s['id']] = {
+                    'id': s['id'], 'date': s.get('date') or '',
+                    'title': s.get('title') or ''}
+    return {tid: sorted(ids.values(),
+                        key=lambda s: s.get('date') or '', reverse=True)
+            for tid, ids in merged.items() if tid}
 
 def list_cards():
     """收件箱对账：卡对应的任务已存在（任意状态）→ 自动归档到 .inbox/accepted/。
@@ -171,11 +212,7 @@ class Handler(SimpleHTTPRequestHandler):
         if path == '/api/state':
             tasks = scan_tasks(); cards, auto_archived = list_cards()
             ov = overview(tasks, cards); ov['auto_archived'] = auto_archived
-            smap = os.path.join(ROOT, '.ws', 'session_map.json')
-            sessions = {}
-            if os.path.isfile(smap):
-                with open(smap, encoding='utf-8') as fh:
-                    sessions = json.load(fh)
+            sessions = build_sessions(tasks)
             return self._json({'tasks':tasks,'cards':cards,'trash':self.trash_list(),
                                'overview':ov, 'sessions':sessions,
                                'server_time':datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')})
