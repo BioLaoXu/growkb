@@ -34,7 +34,7 @@ width:560px;max-width:92vw;max-height:70vh;overflow:auto}
 #sessBox .srow .sid{font-family:monospace;font-size:.82em;color:#64748b}
 #mask{position:fixed;inset:0;background:#000a;z-index:40;display:none;align-items:center;justify-content:center}
 #modal{background:#1e293b;border:1px solid #334155;border-radius:8px;padding:18px 20px;width:460px}
-#modal h3{margin:0 0 10px;font-size:1em} #modal input{width:100%;margin:8px 0}
+#modal h3{margin:0 0 10px;font-size:1em} #modal input,#modal select{width:100%;margin:8px 0}
 #modal .row{display:flex;gap:10px;justify-content:flex-end;margin-top:12px}
 .pager{display:flex;gap:8px;align-items:center;margin:10px 0;font-size:.88em}
 #helpMask{position:fixed;inset:0;background:#000c;z-index:60;display:none;align-items:flex-start;justify-content:center;overflow:auto;padding:30px 12px}
@@ -92,7 +92,8 @@ width:560px;max-width:92vw;max-height:70vh;overflow:auto}
 <div id="mask"><div id="modal">
   <h3 id="mTitle"></h3><div id="mBody" class="mut"></div>
   <input id="mInput" style="display:none">
+  <select id="mSelect" style="display:none"></select>
   <div class="row"><button onclick="mClose(false)">取消</button>
   <button class="primary" id="mOk">确定</button></div>
 </div></div>
-<script src="/.ws/board/app.js?v=6"></script></body></html>
+<script src="/.ws/board/app.js?v=8"></script></body></html>

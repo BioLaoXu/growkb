@@ -24,17 +24,34 @@ function fmtText(x){
   }
   return String(x);
 }
-function mOpen(title, body, withInput, cb, okText){
+function mOpen(title, body, withInput, cb, okText, choices, current){
   document.getElementById('mTitle').textContent = title;
   document.getElementById('mBody').textContent = body || '';
   const inp = document.getElementById('mInput');
-  inp.style.display = withInput ? 'block' : 'none'; inp.value = '';
+  const sel = document.getElementById('mSelect');
+  const isChoice = Array.isArray(choices) && choices.length > 0;
+  inp.style.display = (!isChoice && withInput) ? 'block' : 'none';
+  if (!isChoice) inp.value = '';
+  sel.style.display = isChoice ? 'block' : 'none';
+  if (isChoice){
+    sel.replaceChildren();
+    choices.forEach(([v,label]) => {
+      const opt = document.createElement('option');
+      opt.value = v; opt.textContent = label;
+      if (v === current) opt.selected = true;
+      sel.appendChild(opt);
+    });
+    if (current && Array.from(sel.options).some(o=>o.value===current)) sel.value = current;
+  }
   document.getElementById('mOk').textContent = okText || '确定';
   document.getElementById('mask').style.display = 'flex';
-  mCb = cb; if (withInput) inp.focus();
+  mCb = cb;
+  if (isChoice) sel.focus(); else if (withInput) inp.focus();
 }
 function mClose(ok){
-  const v = document.getElementById('mInput').value;
+  const sel = document.getElementById('mSelect');
+  const useSelect = sel && sel.style.display !== 'none';
+  const v = useSelect ? sel.value : document.getElementById('mInput').value;
   document.getElementById('mask').style.display = 'none';
   if (ok && mCb) mCb(v);
   mCb = null;
@@ -173,10 +190,11 @@ fSize.innerHTML = PSIZES.map(([v,l])=>`<option value="${v}" ${v===PSIZE?'selecte
 fSize.onchange = ()=>{ PSIZE = +fSize.value; localStorage.setItem('ct_psize', fSize.value); PAGE = 1; render(); };
 
 function editStatus(task, cur){
-  mOpen('修改状态', '任务：' + task, true, v => {
+  const choices = Object.keys(S).map(k => [k, S[k][1]]);
+  mOpen('修改状态', '任务：' + task + '\n请选择状态：', false, v => {
     if (!v || !S[v]) return toast('非法状态：' + v, true);
     post('/api/update', {task, field:'status', value:v});
-  }, '保存');
+  }, '保存', choices, cur);
 }
 function editField(task, field, cur){
   mOpen('修改 ' + field, '任务：' + task, true, v => {
@@ -185,11 +203,8 @@ function editField(task, field, cur){
   }, '保存');
 }
 function del(task){
-  mOpen('删除任务', '将把 ' + task + ' 移入回收站 .trash/（未开工任务；未真删）。请输入 DELETE 确认：',
-        true, v => {
-    if (v !== 'DELETE') return toast('未输入 DELETE，已取消', true);
-    post('/api/delete', {task, confirm:'DELETE'});
-  }, '删除');
+  mOpen('删除任务', '将把 ' + task + ' 移入回收站 .trash/（未开工任务；未真删，可找回）。\n请再次确认是否继续。',
+        false, () => post('/api/delete', {task, confirm:'DELETE'}), '确认删除');
 }
 function receipt(task){
   mOpen('受理确认', '将为 ' + task + ' 写受理回执（接单确认；不改任务状态）。', false,
