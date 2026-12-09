@@ -270,20 +270,35 @@ class Handler(SimpleHTTPRequestHandler):
     EDITABLE = ('status','request','notes','species','sample_batch')
     STATUS = ('planned','wip','blocked','done','delivered')
 
+    def _resolve_task_dir(self, tp):
+        """BUG-06：写接口任务目录统一解析——realpath 归一化 +
+        projects/scratch 前缀白名单 + 必含元数据文件；返回归一化相对路径或 None。"""
+        tp = str(tp or '').strip('/')
+        if not tp:
+            return None
+        root = os.path.realpath(ROOT)
+        real = os.path.realpath(os.path.join(root, tp))
+        allowed = (os.path.join(root, 'projects') + os.sep,
+                   os.path.join(root, 'scratch') + os.sep)
+        if not real.startswith(allowed):
+            return None
+        if not os.path.isfile(os.path.join(real, '.meta.yaml')):
+            return None
+        return os.path.relpath(real, root)
+
     def api_update(self, b):
         """行内编辑：只允许白名单字段；改 META.yaml（唯一事实）后刷新索引。"""
-        tp = (b.get('task') or '').strip('/')
         field = b.get('field'); value = str(b.get('value') or '').strip()
-        tdir = os.path.join(ROOT, tp)
         if field not in self.EDITABLE:
             return {'ok':False,'error':'字段不可编辑：'+str(field)}
-        if not tp or not os.path.isfile(os.path.join(tdir,'.meta.yaml')):
-            return {'ok':False,'error':'任务不存在：'+tp}
+        tp = self._resolve_task_dir(b.get('task'))
+        if not tp:
+            return {'ok':False,'error':'任务不存在或路径越界：'+str(b.get('task'))}
         if field == 'status' and value not in self.STATUS:
             return {'ok':False,'error':'非法状态：'+value}
         if not value:
             return {'ok':False,'error':'值不能为空'}
-        mp = os.path.join(tdir,'.meta.yaml')
+        mp = os.path.join(ROOT, tp, '.meta.yaml')
         # BUG-05：委托 ws_meta.atomic_patch_meta（flock+rev+原子落盘），并同步刷新 updated
         r = atomic_patch_meta(mp, {field: value,
                                    'updated': datetime.date.today().isoformat()})
@@ -293,17 +308,13 @@ class Handler(SimpleHTTPRequestHandler):
         return {'ok':True,'note':'%s 已更新为 %s' % (field, value)}
 
     def api_delete(self, b):
-        tp = (b.get('task') or '').strip('/')
-        tdir = os.path.join(ROOT, tp)
-        if not tp or not os.path.isdir(tdir):
-            return {'ok':False,'error':'任务不存在：'+str(b.get('task'))}
-        if not (tp.startswith('projects/') or tp.startswith('scratch/')):
-            return {'ok':False,'error':'路径越界'}
         if b.get('confirm') != 'DELETE':
             return {'ok':False,'error':'安全确认失败：confirm 必须为 DELETE'}
+        tp = self._resolve_task_dir(b.get('task'))
+        if not tp:
+            return {'ok':False,'error':'任务不存在或路径越界：'+str(b.get('task'))}
+        tdir = os.path.join(ROOT, tp)
         mp = os.path.join(tdir,'.meta.yaml')
-        if not os.path.isfile(mp):
-            return {'ok':False,'error':'缺 .meta.yaml，拒绝删除非标准目录'}
         with open(mp, encoding='utf-8') as fh:
             m = re.search(r'^status:\s*(\S+)', fh.read(), re.M)
         st = m.group(1) if m else '?'
@@ -446,9 +457,9 @@ class Handler(SimpleHTTPRequestHandler):
 
     def api_receipt(self, b):
         """总表 [受理]：对已建任务写 accepted 回执（接单确认，不改状态）。"""
-        tp = (b.get('task') or '').strip('/')
-        if not tp or not os.path.isfile(os.path.join(ROOT, tp, '.meta.yaml')):
-            return {'ok': False, 'error': '任务不存在：' + tp}
+        tp = self._resolve_task_dir(b.get('task'))
+        if not tp:
+            return {'ok': False, 'error': '任务不存在或路径越界：' + str(b.get('task'))}
         rc, out = run(['bash', ROOT + '/.ws/bin/ws_receipt.sh', '-T', tp,
                        '-s', 'accepted', '-m', '看板受理'])
         if rc:
@@ -505,9 +516,9 @@ class Handler(SimpleHTTPRequestHandler):
         return {'ok': True, 'note': '已彻底删除 ' + name}
 
     def api_deliver(self, b):
-        tp = (b.get('task') or '').strip('/')
-        if not tp or not os.path.isdir(os.path.join(ROOT,tp)):
-            return {'ok':False,'error':'任务不存在'}
+        tp = self._resolve_task_dir(b.get('task'))
+        if not tp:
+            return {'ok':False,'error':'任务不存在或路径越界：'+str(b.get('task'))}
         logs = []
         rc,out = run(['bash',ROOT+'/.ws/bin/ws_pack.sh','-T',tp])
         logs.append('【打包阶段 rc=%s】\n%s' % (rc, out or '（无输出）'))
