@@ -19,6 +19,11 @@ python3 - "$WS_ROOT" <<'PY'
 import os, re, sys, glob, posixpath, subprocess
 
 ROOT = sys.argv[1]
+sys.path.insert(0, os.path.join(ROOT, '.ws', 'bin'))
+try:
+    from ws_meta import parse_meta   # BUG-03：任务卡解析复用 ws_meta（支持嵌套 deliverable）
+except Exception:
+    parse_meta = None
 LISTS = {'methods', 'input', 'output', 'scripts'}
 REPORT = "/data/Report"
 SIZE_WARN_GB = 2.0
@@ -146,13 +151,19 @@ for pr in projects:
         if not os.path.isfile(meta_path):
             issues['meta'].append('%s：缺 .meta.yaml' % rel)
             continue
-        meta = parse(meta_path)
+        meta = parse_meta(meta_path) if parse_meta else parse(meta_path)
         status = meta.get('status', '?')
-        methods = [m for m in meta.get('methods', []) if m and m != 'TODO']
+        methods = meta.get('methods') or []
+        if isinstance(methods, str):
+            methods = [methods]
+        methods = [m for m in methods if m and m != 'TODO']
         if status in ('done', 'delivered') and not methods:
             issues['todo'].append('%s：状态 %s 但 methods 未填' % (rel, status))
-        if status == 'delivered' and str(meta.get('deliverable', '')) in ('', 'TODO'):
-            issues['todo'].append('%s：状态 delivered 但未回填 synced_to' % rel)
+        if status == 'delivered':
+            dv = meta.get('deliverable')
+            dv = dv if isinstance(dv, dict) else {}
+            if not dv.get('synced_to') or not dv.get('packed'):
+                issues['todo'].append('%s：状态 delivered 但 deliverable 未回填（synced_to/packed）' % rel)
         real = [f for f in os.listdir(tdir) if f != '.meta.yaml']
         if not real:
             issues['empty'].append('%s：只有 .meta.yaml，尚未开工' % rel)
