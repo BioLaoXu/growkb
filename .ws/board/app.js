@@ -214,8 +214,11 @@ document.querySelector('#tasks tbody').addEventListener('click', e => {
   else fn(task, btn.dataset.cur);
 });
 function del(task){
-  mOpen('删除任务', '将把 ' + task + ' 移入回收站 .trash/（未开工任务；未真删，可找回）。\n请再次确认是否继续。',
-        false, () => post('/api/delete', {task, confirm:'DELETE'}), '确认删除');
+  mOpen('删除任务', '将把 ' + task + ' 移入回收站 .trash/（未开工任务；未真删，可找回）。\n请输入 DELETE 确认：',
+        true, v => {
+    if ((v||'').trim() !== 'DELETE') return toast('未输入 DELETE，已取消', true);
+    post('/api/delete', {task, confirm:'DELETE'});
+  }, '删除');
 }
 function receipt(task){
   mOpen('受理确认', '将为 ' + task + ' 写受理回执（接单确认；不改任务状态）。', false,
