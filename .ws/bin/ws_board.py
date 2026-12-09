@@ -390,14 +390,10 @@ class Handler(SimpleHTTPRequestHandler):
         for tdir in sorted(glob.glob(os.path.join(ROOT,proj_rel,'*'+(b.get('slug') or '*'))),
                            key=os.path.getmtime)[-1:]:
             mp = os.path.join(tdir,'.meta.yaml')
-            if os.path.isfile(mp):
-                with open(mp, encoding='utf-8') as fh:
-                    s = fh.read()
-                for k in ('species','sample_batch'):
-                    if b.get(k):
-                        s = re.sub(r'^%s:.*$' % k, '%s: %s' % (k, b[k]), s, flags=re.M)
-                with open(mp,'w',encoding='utf-8') as fh:
-                    fh.write(s)
+            updates = {k: b[k] for k in ('species','sample_batch') if b.get(k)}
+            if updates and os.path.isfile(mp):
+                # OPT-02：回填统一走 atomic_patch_meta（flock+rev+原子落盘）
+                atomic_patch_meta(mp, updates)
             created = tdir
         subprocess.run(['bash',ROOT+'/.ws/bin/ws_index.sh'], cwd=ROOT, capture_output=True)
         return {'ok':True,'taskPath':created.replace(ROOT+'/', '') if created else None,
@@ -411,6 +407,12 @@ class Handler(SimpleHTTPRequestHandler):
         info = parse_card(card)
         if info.get('task_status') in ('wip','done','delivered'):
             return {'ok':False,'error':'对应任务已 %s，拒绝重复受理' % info['task_status']}
+        # OPT-01：附件存在性校验前置——建项目/建任务之前 fail-fast，避免遗留孤儿目录
+        atts = info.get('attachments') or []
+        for a in atts:
+            src = str(a.get('path') or '')
+            if not src or not os.path.isfile(src):
+                return {'ok':False,'error':'附件不存在或 path 为空：'+src}
         logs = []
         if not info.get('taskPath') or not os.path.isdir(os.path.join(ROOT, info['taskPath'])):
             for k in ('batch','product'):
@@ -438,12 +440,6 @@ class Handler(SimpleHTTPRequestHandler):
                           key=os.path.getmtime)
             if cand:
                 tp = cand[-1].replace(ROOT + '/', '')
-        # BUG-07：附件投递——先逐个校验目标存在（fail-fast），全部存在才继续受理
-        atts = info.get('attachments') or []
-        for a in atts:
-            src = str(a.get('path') or '')
-            if not src or not os.path.isfile(src):
-                return {'ok':False,'error':'附件不存在或 path 为空：'+src,'log':logs}
         rc,out = run(['bash',ROOT+'/.ws/bin/ws_receipt.sh','-T',tp,'-s','accepted','-m','看板受理'])
         logs.append(out)
         if rc or not tp:
