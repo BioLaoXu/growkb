@@ -2,7 +2,7 @@ const S = {planned:['#60a5fa','已建未开工'], wip:['#f59e0b','进行中'],
            blocked:['#ef4444','受阻'], done:['#10b981','已完成'], delivered:['#0ea5e9','已交付']};
 let STATE=null, PAGE=1;
 let PSIZE = +(localStorage.getItem('ct_psize') || 15);  // 0=全部
-const esc = s => (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+const esc = s => (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 let mCb=null;
 
 function toast(msg, err, ms){
@@ -24,14 +24,14 @@ function fmtText(x){
   }
   return String(x);
 }
-function mOpen(title, body, withInput, cb, okText, choices, current){
+function mOpen(title, body, withInput, cb, okText, choices, current, defVal){
   document.getElementById('mTitle').textContent = title;
   document.getElementById('mBody').textContent = body || '';
   const inp = document.getElementById('mInput');
   const sel = document.getElementById('mSelect');
   const isChoice = Array.isArray(choices) && choices.length > 0;
   inp.style.display = (!isChoice && withInput) ? 'block' : 'none';
-  if (!isChoice) inp.value = '';
+  if (!isChoice) inp.value = defVal || '';
   sel.style.display = isChoice ? 'block' : 'none';
   if (isChoice){
     sel.replaceChildren();
@@ -103,16 +103,16 @@ function render(){
       <td><b>${t.task_id}</b><br><small>${t.rel_path}</small></td>
       <td>${t.batch||'—'}<br><small>${t.contract||'—'}</small></td>
       <td>${t.product||'—'}</td><td><small>${t.updated||'—'}</small></td>
-      <td><div class="clamp" title="${esc(t.request)}">${t.request||'—'}</div></td>
+      <td><div class="clamp" title="${esc(t.request)}">${esc(t.request)||'—'}</div></td>
       <td>${sessCell(t.task_id)}</td>
       <td>
         ${planned?(t.receipt_accepted
           ?'<span class="tag" style="background:#10b981">✓ 已受理</span>'
-          :`<button class="primary" onclick="receipt('${t.rel_path}')">受理</button>`):''}
-        <button onclick="editStatus('${t.rel_path}','${t.status}')">改状态</button>
-        <button onclick="editField('${t.rel_path}','request','${(t.request||'').replace(/'/g,'')}')">改需求</button>
-        ${planned ? `<button class="danger" onclick="del('${t.rel_path}')">删除</button>`:''}
-        ${(t.status==='done'||t.status==='wip')?`<button onclick="deliver('${t.rel_path}')">打包+交付</button>`:''}
+          :`<button class="primary" data-act="receipt" data-task="${esc(t.rel_path)}">受理</button>`):''}
+        <button data-act="editStatus" data-task="${esc(t.rel_path)}" data-cur="${t.status}">改状态</button>
+        <button data-act="editField" data-task="${esc(t.rel_path)}" data-cur="${esc(t.request||'')}">改需求</button>
+        ${planned ? `<button class="danger" data-act="del" data-task="${esc(t.rel_path)}">删除</button>`:''}
+        ${(t.status==='done'||t.status==='wip')?`<button data-act="deliver" data-task="${esc(t.rel_path)}">打包+交付</button>`:''}
       </td></tr>`);
   }
   document.getElementById('pager').innerHTML = rows.length > size ?
@@ -200,8 +200,19 @@ function editField(task, field, cur){
   mOpen('修改 ' + field, '任务：' + task, true, v => {
     if (!v) return toast('值不能为空', true);
     post('/api/update', {task, field, value:v});
-  }, '保存');
+  }, '保存', null, null, cur);
 }
+
+// ---------- 任务表操作按钮：data-act 事件委托（BUG-09，替代内联 onclick 字符串拼接） ----------
+document.querySelector('#tasks tbody').addEventListener('click', e => {
+  const btn = e.target.closest('button[data-act]');
+  if (!btn) return;
+  const task = btn.dataset.task;
+  const fn = {receipt, editStatus, editField, del, deliver}[btn.dataset.act];
+  if (!fn) return;
+  if (btn.dataset.act === 'editField') fn(task, 'request', btn.dataset.cur);
+  else fn(task, btn.dataset.cur);
+});
 function del(task){
   mOpen('删除任务', '将把 ' + task + ' 移入回收站 .trash/（未开工任务；未真删，可找回）。\n请再次确认是否继续。',
         false, () => post('/api/delete', {task, confirm:'DELETE'}), '确认删除');
