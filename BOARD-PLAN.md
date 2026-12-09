@@ -60,7 +60,10 @@ P2 后端版（1-2 天）：
 
 P3 附加：[开工] 按钮直连 buddycn chat（待 chat 远程目录验证）。
 
-## 五A、SQLite 派生缓存（P1 已实装）
+## 五A、SQLite 派生缓存（已废弃：2026-12-09 由实时扫描取代）
+
+> 2026-12-09（BUG-16）：现版 `ws_board.py` 已改为实时内存扫描，不再读写 `board.db`；
+> 该文件已归档至 `.trash/20261209_logs_cleanup/`。以下描述仅作历史方案存档。
 
 - P1 采用「磁盘扫描 → `.ws/board/board.db`（SQLite 派生缓存）→ `index.html`（对缓存一次查询的渲染）」三段式
 - `board.db` 定位：**可重建的查询加速层**，不是事实来源（事实仍在 META/收件箱）；删除无损，`ws_board.sh` 一条命令重建
