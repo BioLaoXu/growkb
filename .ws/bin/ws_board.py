@@ -55,10 +55,28 @@ def scan_tasks():
     return out
 
 def build_sessions(tasks):
-    """BUG-13：三路会话聚合（按 task_id 键控，输出形状与旧 session_map 一致）：
-    优先级 .meta.yaml 烙印 > session_index.json > session_map.json 兜底；
-    按会话 ID 去重、日期降序。索引过期检查仅 os.stat（ensure auto=True）。"""
+    """三路会话聚合（字段级合并，FIX-02）：
+    优先级 .meta.yaml 烙印 (stamped) > session_index.json (task_hit) > session_map.json (legacy_map)。
+    低优先级先入，高优先级仅以非空字段增量覆盖，绝不用空 title 覆盖已有标题；
+    保留 host 与 match_type（向后兼容 app.js 所需的 id、date、title）。"""
     merged = {}
+
+    def _merge(tid, sid, date='', title='', host='', match_type=''):
+        if not tid or not sid:
+            return
+        cur = merged.setdefault(tid, {}).setdefault(
+            sid, {'id': sid, 'date': '', 'title': '', 'host': 'codebuddy', 'match_type': ''}
+        )
+        if date:
+            cur['date'] = str(date)
+        if title:
+            cur['title'] = str(title)
+        if host:
+            cur['host'] = str(host)
+        if match_type:
+            cur['match_type'] = match_type
+
+    # 1. 最低优：历史 session_map.json 兜底
     smap = os.path.join(ROOT, '.ws', 'session_map.json')
     if os.path.isfile(smap):
         try:
@@ -67,33 +85,36 @@ def build_sessions(tasks):
                     if not isinstance(lst, list):
                         continue
                     for s in lst:
-                        if isinstance(s, dict) and s.get('id'):
-                            merged.setdefault(tid, {})[s['id']] = {
-                                'id': s['id'], 'date': s.get('date') or '',
-                                'title': s.get('title') or ''}
+                        if isinstance(s, dict):
+                            _merge(tid, s.get('id'), s.get('date'), s.get('title'),
+                                   'codebuddy', 'legacy_map')
         except Exception:
             pass
+
+    # 2. 中优先级：增量维护的 session_index.json
     try:
         import ws_session_index as wsi
         data = wsi.ensure(auto=True) or {}
         for e in (data.get('sessions') or {}).values():
-            item = {'id': e.get('id') or '', 'date': e.get('date') or '',
-                    'title': e.get('title') or ''}
-            if not item['id']:
-                continue
+            sid = e.get('id') or ''
             for tid in (e.get('tasks') or {}):
-                merged.setdefault(tid, {}).setdefault(item['id'], item)
+                _merge(tid, sid, e.get('date'), e.get('title'),
+                       e.get('host') or 'codebuddy', 'task_hit')
     except Exception:
         pass
+
+    # 3. 最高优：.meta.yaml 精确烙印（注意：不覆盖已有非空 title）
     for t in tasks:
+        tid = t.get('task_id') or ''
         for s in (t.get('sessions') or []):
-            if isinstance(s, dict) and s.get('id'):
-                merged.setdefault(t.get('task_id') or '', {})[s['id']] = {
-                    'id': s['id'], 'date': s.get('date') or '',
-                    'title': s.get('title') or ''}
-    return {tid: sorted(ids.values(),
-                        key=lambda s: s.get('date') or '', reverse=True)
-            for tid, ids in merged.items() if tid}
+            if isinstance(s, dict):
+                _merge(tid, s.get('id'), s.get('date'), s.get('title'),
+                       s.get('host') or 'codebuddy', 'stamped')
+
+    return {
+        tid: sorted(ids.values(), key=lambda s: s.get('date') or '', reverse=True)
+        for tid, ids in merged.items()
+    }
 
 def link_card_attachments(atts, tp):
     """BUG-07：按 HANDOFF 附件投递协议，把 attachments 软链进任务目录（input.<原名>）。
