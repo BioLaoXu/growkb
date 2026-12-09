@@ -173,7 +173,8 @@ def legacy_summary(root=None):
     import json as _json
     root = root or os.getcwd()
     projs, tks = scan(root)
-    print(_json.dumps({'projects': projs, 'tasks': tks}, ensure_ascii=False, indent=2)[:2000])
+    print(_json.dumps({'projects': projs, 'tasks': tks}, ensure_ascii=False, indent=2,
+                      default=str)[:2000])
 
 # ================= P1-03 并发安全层（flock + 原子替换 + rev 乐观锁，移植自专家方案） =================
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
