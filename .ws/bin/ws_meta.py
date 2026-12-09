@@ -177,6 +177,54 @@ def legacy_summary(root=None):
 
 # ================= P1-03 并发安全层（flock + 原子替换 + rev 乐观锁，移植自专家方案） =================
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+_UNSAFE_YAML_START = ('"', "'", '|', '>', '[', ']', '{', '}', '*', '&', '!', '%', '@', '`', '#', ',')
+
+def _format_meta_value(v):
+    """把标量值格式化为安全 YAML 行内写法（BUG-11）：
+    多行 -> '|-' 块；空/首尾空白/特殊字符开头/含 ': ' 或 ' #' -> 双引号转义；其余原样。"""
+    if '\n' in v:
+        body = v.splitlines() or ['']
+        return '|-\n' + '\n'.join('  ' + ln for ln in body)
+    if (v == '' or v != v.strip() or v.startswith('- ') or v.startswith('? ')
+            or ': ' in v or ' #' in v or v[0] in _UNSAFE_YAML_START):
+        return '"' + v.replace('\\', '\\\\').replace('"', '\\"') + '"'
+    return v
+
+def _replace_meta_field(text, k, v):
+    """行级整块替换（BUG-11）：匹配顶格 '^k:' 行，写入新值并消费其下所有缩进续行
+    （块标量 >-/|、嵌套键、'- ' 列表项，含列 0 列表项）；只用字面量拼接，
+    不经 re.sub 替换模板，杜绝反斜杠反向引用与多行旧值残留。"""
+    pat = re.compile(r'^%s:' % re.escape(k))
+    lines = text.split('\n')
+    out = []
+    i, n, replaced = 0, len(lines), False
+    while i < n:
+        if not replaced and pat.match(lines[i]):
+            out.append('%s: %s' % (k, _format_meta_value(v)))
+            replaced = True
+            i += 1
+            while i < n:
+                ln = lines[i]
+                if ln[:1] in (' ', '\t') or ln.startswith('- '):
+                    i += 1
+                    continue
+                if ln.strip() == '':
+                    j = i
+                    while j < n and lines[j].strip() == '':
+                        j += 1
+                    if j < n and (lines[j][:1] in (' ', '\t') or lines[j].startswith('- ')):
+                        i = j
+                        continue
+                break
+            continue
+        out.append(lines[i])
+        i += 1
+    if not replaced:
+        body = text.rstrip('\n')
+        return body + '\n%s: %s\n' % (k, _format_meta_value(v))
+    return '\n'.join(out)
+
 def atomic_patch_meta(task_meta_path, updates, expected_rev=None):
     """并发安全的 META 增量修改：flock 排他 + rev 乐观锁 + os.replace 原子落盘。
     updates: {字段: 新值}；expected_rev 不一致时拒绝（返回磁盘最新 rev）。
@@ -202,12 +250,7 @@ def atomic_patch_meta(task_meta_path, updates, expected_rev=None):
                 return {'ok': False, 'rev': cur_rev,
                         'error': 'rev 不一致（磁盘=%d，预期=%d），拒绝覆写' % (cur_rev, expected_rev)}
             for k, v in updates.items():
-                k = str(k)
-                v = str(v)
-                if re.search(r'^%s:' % re.escape(k), text, re.M):
-                    text = re.sub(r'^%s:.*$' % re.escape(k), '%s: %s' % (k, v), text, flags=re.M)
-                else:
-                    text = text.rstrip('\n') + '\n%s: %s\n' % (k, v)
+                text = _replace_meta_field(text, str(k), str(v))
             fd, tmp = tempfile.mkstemp(dir=tdir, suffix='.tmp')
             with os.fdopen(fd, 'w', encoding='utf-8') as fh:
                 fh.write(text)

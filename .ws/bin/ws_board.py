@@ -18,7 +18,7 @@ sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, '.ws/bin'))
 sys.path.insert(0, os.path.join(ROOT, '.codebuddy/hooks'))
-from ws_meta import scan
+from ws_meta import scan, atomic_patch_meta
 from check_inbox import parse_card
 
 PORT = 8792
@@ -247,14 +247,11 @@ class Handler(SimpleHTTPRequestHandler):
         if not value:
             return {'ok':False,'error':'值不能为空'}
         mp = os.path.join(tdir,'.meta.yaml')
-        with open(mp, encoding='utf-8') as fh:
-            s = fh.read()
-        if re.search(r'^%s:' % field, s, re.M):
-            s = re.sub(r'^%s:.*$' % field, '%s: %s' % (field, value), s, flags=re.M)
-        else:
-            s = s.replace('updated:', '%s: %s\nupdated:' % (field, value), 1)
-        with open(mp,'w',encoding='utf-8') as fh:
-            fh.write(s)
+        # BUG-05：委托 ws_meta.atomic_patch_meta（flock+rev+原子落盘），并同步刷新 updated
+        r = atomic_patch_meta(mp, {field: value,
+                                   'updated': datetime.date.today().isoformat()})
+        if not r.get('ok'):
+            return {'ok':False,'error':r.get('error') or 'META 更新失败','retriable':True}
         subprocess.run(['bash',ROOT+'/.ws/bin/ws_index.sh'], cwd=ROOT, capture_output=True)
         return {'ok':True,'note':'%s 已更新为 %s' % (field, value)}
 
