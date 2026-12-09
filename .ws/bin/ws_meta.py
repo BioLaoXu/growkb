@@ -226,7 +226,7 @@ def _replace_meta_field(text, k, v, is_collection=False):
         i += 1
     if not replaced:
         body = text.rstrip('\n')
-        return body + '\n%s: %s\n' % (k, _format_meta_value(v))
+        return body + '\n%s: %s\n' % (k, _format_meta_value(v, is_collection))
     return '\n'.join(out)
 
 def atomic_patch_meta(task_meta_path, updates, expected_rev=None):
