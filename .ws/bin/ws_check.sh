@@ -83,6 +83,11 @@ def du_bytes(path):
         return 0
 
 
+def _filled(val):
+    # FIX-03：synced_to/packed 按 README 契约为"至少填一项"，null/None/TODO 视为未填
+    return bool(val) and str(val).strip() not in ('', 'null', 'None', 'TODO')
+
+
 projects_dir = os.path.join(ROOT, 'projects')
 projects = []          # {'year','batch','dir','product','site','source'}
 if os.path.isdir(projects_dir):
@@ -162,8 +167,8 @@ for pr in projects:
         if status == 'delivered':
             dv = meta.get('deliverable')
             dv = dv if isinstance(dv, dict) else {}
-            if not dv.get('synced_to') or not dv.get('packed'):
-                issues['todo'].append('%s：状态 delivered 但 deliverable 未回填（synced_to/packed）' % rel)
+            if not _filled(dv.get('synced_to')) and not _filled(dv.get('packed')):
+                issues['todo'].append('%s：状态 delivered 但 deliverable 未回填（synced_to/packed 至少填一项）' % rel)
         real = [f for f in os.listdir(tdir) if f != '.meta.yaml']
         if not real:
             issues['empty'].append('%s：只有 .meta.yaml，尚未开工' % rel)
