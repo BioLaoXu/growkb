@@ -9,9 +9,13 @@
   python3 ws_session_find.py --task <task_id> [--detail]          # 按任务 ID 查（正文匹配）
   python3 ws_session_find.py --id <会话ID片段>                    # 按会话 ID 查
   python3 ws_session_find.py --text <关键词> [--ws workspace]     # 正文关键词查
+  python3 ws_session_find.py --batch <批次号>                     # 按批次号查（走索引，毫秒级）
   --limit N  每个会话最多输出 N 条命中片段（默认 3）
+
+批次号查询委托给 ws_session_index.py（索引文件 .ws/session_index.json）；
+索引不存在时会自动构建一次。
 """
-import argparse, glob, json, os, time
+import argparse, glob, json, os, subprocess, sys, time
 
 HOME = os.path.expanduser('~')
 ROOT_GLOB = os.path.join(HOME, '.codebuddy', 'projects', '*', '*.jsonl')
@@ -38,7 +42,7 @@ def sessions():
     for p in sorted(glob.glob(ROOT_GLOB)):
         sid = os.path.splitext(os.path.basename(p))[0]
         cwd = title = host = ''
-        date = time.strftime('%Y-%m-%d', time.localtime(os.path.getmtime(p)))
+        ts_first = None
         try:
             with open(p, encoding='utf-8', errors='ignore') as fh:
                 for line in fh:
@@ -49,14 +53,34 @@ def sessions():
                     except Exception:
                         continue
                     t = d.get('type')
+                    # cwd 在多数事件的顶层（message/text/reasoning/ai-title…），
+                    # session-meta 里反而没有；逐行兜底取第一个非空值
+                    c = d.get('cwd')
+                    if not cwd and isinstance(c, str) and c:
+                        cwd = c
+                    # 顶层 timestamp 为毫秒 epoch（嵌套的秒级 timestamp 取不到）
+                    ts = d.get('timestamp')
+                    if isinstance(ts, (int, float)) and ts > 0:
+                        if ts < 1e12:          # 兼容秒级
+                            ts *= 1000
+                        if ts_first is None or ts < ts_first:
+                            ts_first = ts
                     if t == 'session-meta':
-                        cwd = d.get('cwd') or cwd
                         meta = d.get('meta') or {}
                         host = meta.get('codebuddy.ai/hostKind') or host
-                    elif t == 'ai-title' and d.get('title'):
-                        title = d['title']
+                        for st in meta.get('codebuddy.ai/sessionTitle') or []:
+                            if isinstance(st, dict) and st.get('aiTitle'):
+                                title = st['aiTitle']
+                    elif t == 'ai-title':
+                        # 正本字段名是 aiTitle，不是 title
+                        title = d.get('aiTitle') or d.get('title') or title
         except Exception:
             continue
+        # 会话真实开始时间取自事件 timestamp；取不到才退回文件 mtime
+        if ts_first:
+            date = time.strftime('%Y-%m-%d', time.localtime(ts_first / 1000))
+        else:
+            date = time.strftime('%Y-%m-%d', time.localtime(os.path.getmtime(p)))
         yield {'id': sid, 'file': p, 'cwd': cwd, 'title': title,
                'host': host, 'date': date}
 
@@ -84,10 +108,21 @@ def main():
     ap.add_argument('--task', help='按任务 ID 查正文')
     ap.add_argument('--id', dest='sid', help='按会话 ID / 文件名片段查')
     ap.add_argument('--text', help='正文关键词（子串）查')
+    ap.add_argument('--batch', help='按批次号查（走 ws_session_index.py 索引，毫秒级）')
+    ap.add_argument('--no-auto', action='store_true',
+                    help='配合 --batch：跳过索引过期检查，直接用现有索引')
     ap.add_argument('--ws', help='按 cwd 子串过滤（如 ATAC_V3）')
     ap.add_argument('--detail', action='store_true', help='显示命中正文片段')
     ap.add_argument('--limit', type=int, default=3, help='每会话命中片段上限（默认 3）')
     a = ap.parse_args()
+    if a.batch:
+        # 批次号查询走索引，避免全量重扫 jsonl；索引过期时自动增量刷新
+        idx = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.dirname(os.path.abspath(__file__)))), '.ws', 'bin', 'ws_session_index.py')
+        cmd = [sys.executable, idx, '--batch', a.batch, '--limit', str(a.limit)]
+        if a.no_auto:
+            cmd.append('--no-auto')
+        sys.exit(subprocess.call(cmd))
     titles = load_titles()
     need = a.task or a.text
     ss = [s for s in sessions()

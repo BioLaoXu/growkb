@@ -262,6 +262,40 @@ def kb_snapshot():
         return 'unknown'
 
 
+def _read_sessions(mp):
+    """读取 META 里的 sessions 列表；不存在/解析失败返回空列表。"""
+    try:
+        loaded = load_simple_yaml(open(mp, encoding='utf-8').read()).get('sessions')
+    except Exception:
+        return []
+    return [s for s in loaded if isinstance(s, dict)] if isinstance(loaded, list) else []
+
+
+def stamp_session(task_dir, sid=None, date=None):
+    """把会话 ID 烙进任务卡 sessions 字段（前向溯源，建卡/中途/封印均可调用）。
+
+    与 seal_task 内的烙印逻辑同源：按 id 去重后追加，值以 Python 字面量列表
+    单行写入（atomic_patch_meta 会 str() 化），保证 seal 侧能继续解析追加。
+    """
+    if not sid:
+        sid = os.environ.get('CODEBUDDY_SESSION_ID')
+    if not sid:
+        return {'ok': False, 'skipped': True,
+                'reason': '未提供会话 ID 且环境无 CODEBUDDY_SESSION_ID'}
+    mp = os.path.join(task_dir, '.meta.yaml')
+    if not os.path.isfile(mp):
+        return {'ok': False, 'error': '任务卡不存在：%s' % mp}
+    prev = _read_sessions(mp)
+    if any(s.get('id') == sid for s in prev):
+        return {'ok': True, 'skipped': True, 'reason': '会话已在卡内',
+                'sessions': prev}
+    prev.append({'id': sid, 'date': date or datetime.date.today().isoformat()})
+    r = atomic_patch_meta(mp, {'sessions': prev})
+    if r.get('ok'):
+        r['sessions'] = prev
+    return r
+
+
 def seal_task(task_dir, grade=None, no_memory=False):
     """收尾封印：status=done（原子）+ 产物只读 + 知识快照 + 回显阶段 SOP。
     grade<0.8 拒绝封印（评分协议）。附带记忆提炼检查（非阻断警告，P1-4.7b）。"""
@@ -277,13 +311,7 @@ def seal_task(task_dir, grade=None, no_memory=False):
     sid = os.environ.get('CODEBUDDY_SESSION_ID')
     if sid:
         mp = os.path.join(task_dir, '.meta.yaml')
-        prev = []
-        try:
-            loaded = load_simple_yaml(open(mp, encoding='utf-8').read()).get('sessions')
-            if isinstance(loaded, list):
-                prev = [s for s in loaded if isinstance(s, dict)]
-        except Exception:
-            prev = []
+        prev = _read_sessions(mp)
         if not any(s.get('id') == sid for s in prev):
             prev.append({'id': sid, 'date': datetime.date.today().isoformat()})
         sess_stamp = prev
@@ -379,6 +407,11 @@ if __name__ == '__main__':
     sl.add_argument('--no-memory', action='store_true', help='申报本任务确无新经验（跳过提炼警告）')
     sp = sub.add_parser('stage-prompt', help='回显指定状态的阶段 SOP')
     sp.add_argument('status')
+    st = sub.add_parser('stamp-session', help='把会话 ID 烙进任务卡 sessions 字段（前向溯源）')
+    st.add_argument('task')
+    st.add_argument('--session-id', default=None,
+                    help='会话 ID（缺省取环境变量 CODEBUDDY_SESSION_ID）')
+    st.add_argument('--date', default=None, help='日期 YYYY-MM-DD（缺省今天）')
     sm = sub.add_parser('summary', help='旧版：输出全空间扫描 JSON')
     sm.add_argument('--root', default=None)
     import json
@@ -394,5 +427,8 @@ if __name__ == '__main__':
         print(json.dumps(r, ensure_ascii=False))
     elif a.cmd == 'stage-prompt':
         print(load_stage_prompt(ROOT, a.status) or '（无对应阶段 SOP）')
+    elif a.cmd == 'stamp-session':
+        t = os.path.join(ROOT, a.task) if not os.path.isabs(a.task) else a.task
+        print(json.dumps(stamp_session(t, a.session_id, a.date), ensure_ascii=False))
     elif a.cmd == 'summary':
         legacy_summary(a.root if hasattr(a, 'root') else None)
