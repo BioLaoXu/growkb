@@ -95,6 +95,22 @@ def build_sessions(tasks):
                         key=lambda s: s.get('date') or '', reverse=True)
             for tid, ids in merged.items() if tid}
 
+def link_card_attachments(atts, tp):
+    """BUG-07：按 HANDOFF 附件投递协议，把 attachments 软链进任务目录（input.<原名>）。
+    返回 (linked, skipped)；目标存在性由调用方预先校验（fail-fast）。"""
+    linked, skipped = [], []
+    for a in atts or []:
+        nm = os.path.basename(str(a.get('name') or ''))
+        if not nm:
+            continue
+        dst = os.path.join(ROOT, tp, 'input.' + nm)
+        if os.path.lexists(dst):
+            skipped.append('input.' + nm)
+            continue
+        os.symlink(str(a.get('path')), dst)
+        linked.append('input.' + nm)
+    return linked, skipped
+
 def list_cards():
     """收件箱对账：卡对应的任务已存在（任意状态）→ 自动归档到 .inbox/accepted/。
 
@@ -401,10 +417,20 @@ class Handler(SimpleHTTPRequestHandler):
                           key=os.path.getmtime)
             if cand:
                 tp = cand[-1].replace(ROOT + '/', '')
+        # BUG-07：附件投递——先逐个校验目标存在（fail-fast），全部存在才继续受理
+        atts = info.get('attachments') or []
+        for a in atts:
+            src = str(a.get('path') or '')
+            if not src or not os.path.isfile(src):
+                return {'ok':False,'error':'附件不存在或 path 为空：'+src,'log':logs}
         rc,out = run(['bash',ROOT+'/.ws/bin/ws_receipt.sh','-T',tp,'-s','accepted','-m','看板受理'])
         logs.append(out)
         if rc or not tp:
             return {'ok':False,'error':'受理回执失败'+('（未定位到新任务）' if not tp else ''),'log':logs}
+        linked, skipped = link_card_attachments(atts, tp)
+        if linked or skipped:
+            logs.append('【附件软链】已建 %d 个%s' % (len(linked),
+                        ('；已存在跳过：%s' % ', '.join(skipped)) if skipped else ''))
         # 环境预核验（P0-1.2）：结果落盘任务目录，开工提示词直接引用
         try:
             sd = info.get('source_dir') or ''

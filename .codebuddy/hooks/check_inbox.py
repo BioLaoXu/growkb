@@ -33,7 +33,15 @@ def parse_card(path):
             if m and m.group(2) and m.group(2) not in ('null', '>-', '|'):
                 info[m.group(1)] = m.group(2).strip().strip("'\"")
     for k, v in data.items():
-        if k == 'inputs' or not isinstance(v, (str, int, float)):
+        if k == 'inputs':
+            continue
+        if k == 'attachments' and isinstance(v, list):
+            # BUG-07：附件清单原样透传（name/path/size），供受理侧建 input. 软链
+            atts = [a for a in v if isinstance(a, dict) and a.get('name') and a.get('path')]
+            if atts:
+                info['attachments'] = atts
+            continue
+        if not isinstance(v, (str, int, float)):
             continue
         v = str(v).strip().strip("'\"")
         if v and v != 'null':
