@@ -123,17 +123,17 @@ render_template "$TEMPLATE_DIR/META.yaml.tmpl" \
   REQUEST "$request" > "$task_abs/.meta.yaml"
 info "生成：.meta.yaml"
 
-# 会话烙印（前向溯源）：把当前 CodeBuddy 会话 ID 写进任务卡 sessions 字段，
+# 会话烙印（前向溯源）：把当前会话 ID 写进任务卡 sessions 字段，
 # 使"任务卡 → 会话"可精确反查（与 ws_meta.py seal 时的烙印同源、按 id 去重）。
-# 无 CODEBUDDY_SESSION_ID（如在 IDE 外部手工建卡）时跳过，不影响建卡本身。
-if [[ -n "${CODEBUDDY_SESSION_ID:-}" ]]; then
+# BUG-14：兼容 CodeBuddy 与 Antigravity 两种宿主环境变量；两者皆无时跳过，不影响建卡。
+if [[ -n "${CODEBUDDY_SESSION_ID:-}" || -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]]; then
   if python3 "$WS_ROOT/.ws/bin/ws_meta.py" stamp-session "$task_abs" >/dev/null 2>&1; then
-    info "会话烙印：${CODEBUDDY_SESSION_ID}"
+    info "会话烙印：${CODEBUDDY_SESSION_ID:-${ANTIGRAVITY_CONVERSATION_ID:-}}"
   else
     warn "会话烙印失败（不影响建卡；可稍后手动执行 ws_meta.py stamp-session）"
   fi
 else
-  warn "未检测到 CODEBUDDY_SESSION_ID，跳过会话烙印"
+  warn "未检测到 CODEBUDDY/ANTIGRAVITY 会话变量，跳过会话烙印"
 fi
 
 cat <<EOF

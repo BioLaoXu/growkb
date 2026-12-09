@@ -180,18 +180,21 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 
 _UNSAFE_YAML_START = ('"', "'", '|', '>', '[', ']', '{', '}', '*', '&', '!', '%', '@', '`', '#', ',')
 
-def _format_meta_value(v):
+def _format_meta_value(v, is_collection=False):
     """把标量值格式化为安全 YAML 行内写法（BUG-11）：
-    多行 -> '|-' 块；空/首尾空白/特殊字符开头/含 ': ' 或 ' #' -> 双引号转义；其余原样。"""
+    多行 -> '|-' 块；集合调用值 -> 原样写 repr（单引号流式语法合法）；
+    空/首尾空白/特殊字符开头/含 ': ' 或 ' #' -> 双引号转义；其余原样。"""
     if '\n' in v:
         body = v.splitlines() or ['']
         return '|-\n' + '\n'.join('  ' + ln for ln in body)
+    if is_collection:
+        return v
     if (v == '' or v != v.strip() or v.startswith('- ') or v.startswith('? ')
             or ': ' in v or ' #' in v or v[0] in _UNSAFE_YAML_START):
         return '"' + v.replace('\\', '\\\\').replace('"', '\\"') + '"'
     return v
 
-def _replace_meta_field(text, k, v):
+def _replace_meta_field(text, k, v, is_collection=False):
     """行级整块替换（BUG-11）：匹配顶格 '^k:' 行，写入新值并消费其下所有缩进续行
     （块标量 >-/|、嵌套键、'- ' 列表项，含列 0 列表项）；只用字面量拼接，
     不经 re.sub 替换模板，杜绝反斜杠反向引用与多行旧值残留。"""
@@ -201,7 +204,7 @@ def _replace_meta_field(text, k, v):
     i, n, replaced = 0, len(lines), False
     while i < n:
         if not replaced and pat.match(lines[i]):
-            out.append('%s: %s' % (k, _format_meta_value(v)))
+            out.append('%s: %s' % (k, _format_meta_value(v, is_collection)))
             replaced = True
             i += 1
             while i < n:
@@ -250,7 +253,8 @@ def atomic_patch_meta(task_meta_path, updates, expected_rev=None):
                 return {'ok': False, 'rev': cur_rev,
                         'error': 'rev 不一致（磁盘=%d，预期=%d），拒绝覆写' % (cur_rev, expected_rev)}
             for k, v in updates.items():
-                text = _replace_meta_field(text, str(k), str(v))
+                text = _replace_meta_field(text, str(k), str(v),
+                                           isinstance(v, (list, dict)))
             fd, tmp = tempfile.mkstemp(dir=tdir, suffix='.tmp')
             with os.fdopen(fd, 'w', encoding='utf-8') as fh:
                 fh.write(text)
@@ -321,11 +325,16 @@ def stamp_session(task_dir, sid=None, date=None):
     与 seal_task 内的烙印逻辑同源：按 id 去重后追加，值以 Python 字面量列表
     单行写入（atomic_patch_meta 会 str() 化），保证 seal 侧能继续解析追加。
     """
+    host = 'codebuddy'
     if not sid:
         sid = os.environ.get('CODEBUDDY_SESSION_ID')
+    if not sid and os.environ.get('ANTIGRAVITY_CONVERSATION_ID'):
+        # BUG-14：Antigravity 环境兼容（仅烙印记录层；其会话存储索引待格式确认后立项）
+        sid = os.environ['ANTIGRAVITY_CONVERSATION_ID']
+        host = 'antigravity'
     if not sid:
         return {'ok': False, 'skipped': True,
-                'reason': '未提供会话 ID 且环境无 CODEBUDDY_SESSION_ID'}
+                'reason': '未提供会话 ID 且环境无 CODEBUDDY/ANTIGRAVITY 会话变量'}
     mp = os.path.join(task_dir, '.meta.yaml')
     if not os.path.isfile(mp):
         return {'ok': False, 'error': '任务卡不存在：%s' % mp}
@@ -333,7 +342,8 @@ def stamp_session(task_dir, sid=None, date=None):
     if any(s.get('id') == sid for s in prev):
         return {'ok': True, 'skipped': True, 'reason': '会话已在卡内',
                 'sessions': prev}
-    prev.append({'id': sid, 'date': date or datetime.date.today().isoformat()})
+    prev.append({'id': sid, 'date': date or datetime.date.today().isoformat(),
+                 'host': host})
     r = atomic_patch_meta(mp, {'sessions': prev})
     if r.get('ok'):
         r['sessions'] = prev
@@ -350,14 +360,19 @@ def seal_task(task_dir, grade=None, no_memory=False):
                           {'status': 'done', 'grade': grade, 'kb_snapshot': kb_snapshot()})
     if not r.get('ok'):
         return r
-    # 会话烙印（前向溯源）：封印时把当次 CodeBuddy 会话 ID 写入 sessions 字段
+    # 会话烙印（前向溯源）：封印时把当次会话 ID 写入 sessions 字段（BUG-14：兼容 Antigravity）
     sess_stamp = None
     sid = os.environ.get('CODEBUDDY_SESSION_ID')
+    host = 'codebuddy'
+    if not sid and os.environ.get('ANTIGRAVITY_CONVERSATION_ID'):
+        sid = os.environ['ANTIGRAVITY_CONVERSATION_ID']
+        host = 'antigravity'
     if sid:
         mp = os.path.join(task_dir, '.meta.yaml')
         prev = _read_sessions(mp)
         if not any(s.get('id') == sid for s in prev):
-            prev.append({'id': sid, 'date': datetime.date.today().isoformat()})
+            prev.append({'id': sid, 'date': datetime.date.today().isoformat(),
+                         'host': host})
         sess_stamp = prev
         atomic_patch_meta(mp, {'sessions': prev})
     locked = lock_artifacts_readonly(task_dir)
