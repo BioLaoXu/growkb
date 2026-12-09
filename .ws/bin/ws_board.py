@@ -22,7 +22,7 @@ from ws_meta import scan
 from check_inbox import parse_card
 
 PORT = 8792
-BIND = '0.0.0.0'   # 2026-12-01 用户批准开放局域网直连（测试）；回滚改回 '127.0.0.1' 并重启
+BIND = '127.0.0.1'   # 2026-12-09 回滚：写接口无鉴权，不得暴露局域网（BUG-04）；如需直连须先加 Token
 INBOX = os.path.join(ROOT, '.inbox')
 TRASH = os.path.join(ROOT, '.trash')
 TODAY = datetime.date.today().strftime('%Y%m%d')
