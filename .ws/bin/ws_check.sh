@@ -90,14 +90,14 @@ if os.path.isdir(projects_dir):
             if not os.path.isdir(bdir):
                 continue
             pr = {'year': y, 'batch': b, 'dir': bdir, 'product': '', 'site': '', 'source': ''}
-        pj = os.path.join(bdir, '.project.yaml')
-        if os.path.isfile(pj):
-            meta = parse(pj) or {}
-            pr['product'] = str(meta.get('product') or '')
-            pr['site'] = str(meta.get('site') or '')
-            pr['source'] = str(meta.get('source_dir') or '')
-            pr['year'] = str(meta.get('year') or '')
-        projects.append(pr)
+            pj = os.path.join(bdir, '.project.yaml')
+            if os.path.isfile(pj):
+                meta = parse(pj) or {}
+                pr['product'] = str(meta.get('product') or '')
+                pr['site'] = str(meta.get('site') or '')
+                pr['source'] = str(meta.get('source_dir') or '')
+                pr['year'] = str(meta.get('year') or y)
+            projects.append(pr)
 
 issues = {'link': [], 'meta': [], 'todo': [], 'empty': [], 'table': []}
 task_total = 0
@@ -141,7 +141,7 @@ for pr in projects:
         if not os.path.isdir(tdir) or not re.match(r'^\d{8}_', name):
             continue
         task_total += 1
-        rel = 'projects/%s/%s/%s' % (y, b, name)
+        rel = 'projects/%s/%s/%s' % (pr['year'], b, name)
         meta_path = os.path.join(tdir, '.meta.yaml')
         if not os.path.isfile(meta_path):
             issues['meta'].append('%s：缺 .meta.yaml' % rel)
@@ -214,12 +214,12 @@ for pr in projects:
         sized.append((b, pr['batch']))
 sized.sort(reverse=True)
 for b, name in sized[:8]:
-    gb = b / 1024 ** 3
+    gb = b / 1024 ** 2   # du -s 输出单位是 1K-blocks（KiB），换算 GB 用 1024**2（BUG-02）
     flag = '  <-- 超阈值，检查是否误拷了大文件' if gb > SIZE_WARN_GB else ''
     print('    %6.1f GB  %s%s' % (gb, name, flag))
 if not sized:
     print('    （无占用）')
 total = du_bytes(projects_dir) if os.path.isdir(projects_dir) else 0
-print('    合计：%.2f GB（不含软链指向的生产数据）' % (total / 1024 ** 3))
+print('    合计：%.2f GB（不含软链指向的生产数据）' % (total / 1024 ** 2))
 print()
 PY
