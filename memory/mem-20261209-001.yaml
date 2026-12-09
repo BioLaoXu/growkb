@@ -1,0 +1,23 @@
+id: mem-20261209-001
+type: gotcha
+scope: global
+task: 20261209_foxa1-igv-vis
+trigger:
+- oxm_studio MCP run_module cli 类型 oxm_cli 子命令 unknown subcommand
+content: 'oxm_studio MCP run_module 调 cli 类型能力（如 oxm_cli）时，params 必须是扁平对象：{"subcommand":
+  "<子命令>", "<flag 无横线>": 值}；把参数列表塞进 args/extra 数组会拼出 --args 错误命令。flag 键不带横线（服务端自动加
+  --）。'
+evidence: /data/pipeline/ATAC_V3/tools/mcp_server.py build_command（arg_style=subcommand
+  分支）；实测 peak-venn 两次调用对比
+superseded: null
+retrieved_hits: 0
+applied_tasks:
+- 20261209_foxa1-igv-vis
+memory_strength: 1.0
+half_life_days: 90.0
+counterfactual_verified: false
+created_epoch: 1796807899.94
+status: formal
+created_at: '2026-12-09T09:18:19Z'
+expiration: '2027-06-07'
+promoted_at: '2026-12-09T09:18:48Z'

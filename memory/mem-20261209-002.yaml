@@ -1,0 +1,22 @@
+id: mem-20261209-002
+type: gotcha
+scope: global
+task: 20261209_foxa1-igv-vis
+trigger:
+- peak-venn Regions.txt 回连 ChIPseeker 注释表匹配不上
+content: oxm_cli peak-venn 的 Regions.txt 坐标按 bed 0-based 处理（Start=原始start+1，End 不变），染色体带
+  chr 前缀；ChIPseeker 注释表 seqnames 无 chr 前缀且 start 为 1-based。回连键=(seqnames 去 chr, start+1,
+  end)。
+evidence: foxa1_peak_overlap.Regions.txt 与 TKM_1_peak_ChIPseeker_annotation.xls 逐行比对；scripts/02_join_cluster_annotation.py
+superseded: null
+retrieved_hits: 0
+applied_tasks:
+- 20261209_foxa1-igv-vis
+memory_strength: 1.0
+half_life_days: 90.0
+counterfactual_verified: false
+created_epoch: 1796807865.18
+status: formal
+created_at: '2026-12-09T09:17:45Z'
+expiration: '2027-06-07'
+promoted_at: '2026-12-09T09:18:48Z'
