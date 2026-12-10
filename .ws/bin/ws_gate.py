@@ -349,19 +349,34 @@ def cmd_approve(args):
     if not os.path.isfile(cpath):
         print(json.dumps({"ok": False, "error": "contract.yaml 不存在"}, ensure_ascii=False))
         return 1
-    csha = sha256_file(cpath)
+    return _approve_core(cpath, receipt_p)
+
+
+def _approve_core(cpath, receipt_p):
+    """approve 核心逻辑（可单测）：先翻转 approved（容忍行尾注释）→ 再算哈希 → 再写凭据。
+
+    v3.7 修复（2026-12-10）：旧实现两 bug——正则 ^approved:\s*false\s*$ 不容忍行尾注释，
+    模板契约静默翻不转且仍报 ok:true；哈希在翻转前计算，翻转成功后文件哈希必变，
+    凭据与门禁现算哈希必不一致。CLI 入口的 TTY/会话烙印守卫不在此函数内。
+    """
+    text = open(cpath, encoding="utf-8").read()
+    new_text, n = re.subn(r"^approved:\s*false(\s+#.*)?\s*$", "approved: true", text,
+                          count=1, flags=re.M)
+    flipped = bool(n)
+    if flipped:
+        atomic_write_text(cpath, new_text)
+    elif not re.search(r"^approved:\s*true\b", text, flags=re.M):
+        print(json.dumps({"ok": False, "error":
+            "contract.yaml 未找到 approved: false/true 行，格式异常，请人工检查"},
+            ensure_ascii=False))
+        return 1
+    csha = sha256_file(cpath)   # 翻转（或幂等）后现算哈希——与 check_contract 校验语义对齐
     atomic_write_json(receipt_p, {
         "approved": True, "approved_by": "user", "contract_sha256": csha,
         "approved_at": datetime.datetime.now().isoformat(timespec="seconds"),
     })
-    # 同步 contract.yaml 的 approved: false -> true（幂等）
-    text = open(cpath, encoding="utf-8").read()
-    new_text, n = re.subn(r"^approved:\s*false\s*$", "approved: true", text,
-                          count=1, flags=re.M)
-    if n:
-        atomic_write_text(cpath, new_text)
-    print(json.dumps({"ok": True, "approved": True, "contract_sha256": csha,
-                      "receipt": receipt_p}, ensure_ascii=False))
+    print(json.dumps({"ok": True, "approved": True, "yaml_flipped": flipped,
+                      "contract_sha256": csha, "receipt": receipt_p}, ensure_ascii=False))
     return 0
 
 
