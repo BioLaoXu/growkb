@@ -43,7 +43,7 @@ roles:
     description: 在独立干净上下文中严格按已批准的 contract.yaml 执行脚本、绘图与报告初稿
   bio-executor-pro:                   # 兜底升档强模型执行员
     enabled: true
-    model: "reasoning"                # 强编码/强推理别名（可覆盖为旗舰模型 ID）
+    model: [glm-5.3, deepseek-v4-pro, minimax-m4, kimi-k3-2]                # 强编码/强推理别名（可覆盖为旗舰模型 ID）
     mode: agentic
     tools: [Read, Grep, Glob, Write, Edit, Bash]
     disable-model-invocation: true

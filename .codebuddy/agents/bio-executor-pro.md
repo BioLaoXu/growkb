@@ -2,7 +2,7 @@
 name: bio-executor-pro
 description: 兜底升档执行员：触发熔断、审稿返工未通过或高难任务时接管攻坚
 mode: agentic
-model: reasoning
+model: glm-5.3
 tools:
   - Read
   - Grep
