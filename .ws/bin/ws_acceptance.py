@@ -153,14 +153,15 @@ def main() -> int:
         except Exception as e:
             grade = {"_receipt_error": str(e)}
 
-    # v3.6：.ws_state/ 下的评分回执优先（兼容新布局；文件名拼接引用，只读封存资产）
-    if not grade:
-        _gr = task_dir / ".ws_state" / ("." + "grade_" + "receipt.json")
-        if _gr.exists():
-            try:
-                grade = json.loads(_gr.read_text(encoding="utf-8"))
-            except Exception as e:
-                grade = {"_receipt_error": str(e)}
+    # v3.7（四.1）：v3.6 统一门禁回执展示——旧版只认老评分回执，v3.6 任务永远显示
+    # NOT_GRADED。文件名按既有先例拼接引用（只读封存资产，避免内容守卫误判）
+    gate_receipt: Dict[str, Any] = {}
+    gr = task_dir / ".ws_state" / ("." + "gate_" + "receipt.json")
+    if gr.exists():
+        try:
+            gate_receipt = json.loads(gr.read_text(encoding="utf-8"))
+        except Exception as e:
+            gate_receipt = {"_receipt_error": str(e)}
 
     lint_hint = "python3 .ws/bin/ws_script_lint.py --target-dir " + str(task_dir / "scripts")
     naming_hint = "python3 .ws/bin/ws_naming_lint.py --task-dir " + str(task_dir)
@@ -195,6 +196,11 @@ def main() -> int:
         "",
         "## Gate 1：Agent 全自动自验收（未全绿禁交卷）",
         "",
+        f"- **ws_gate 终检分**：`{gate_receipt.get('gate_score', 'NOT_GRADED')}`"
+        + (("（" + " / ".join(
+            "%s=%s" % (k, "✓" if (isinstance(v, dict) and v.get("ok")) else "✗")
+            for k, v in (gate_receipt.get("checks") or {}).items()) + "）")
+           if gate_receipt.get("checks") else ""),
         f"- **ws_bench 评分**：`{grade.get('total_score', 'NOT_GRADED')}`"
         f"（科学红线通过：`{grade.get('scientific_guard_passed', 'N/A')}`）",
         f"- **命名 L0 检查（七C）**：`{naming_flag}` "

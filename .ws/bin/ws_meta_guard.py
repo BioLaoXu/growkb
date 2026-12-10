@@ -24,21 +24,36 @@ import re
 import sys
 
 WRITE_TOOLS = ("write_to_file", "edit_file", "replace_in_file")
-BASH_TOOLS = ("execute_bash", "run_command", "bash")
+# v3.7 修复（BUG-4）：补齐 IDE 风格 Bash 别名 execute_command（旧版漏拦其写重定向）
+BASH_TOOLS = ("execute_bash", "run_command", "bash", "execute_command")
 
 # 直调时的 IDE 风格工具名别名（生产链路经 dispatcher 规范化，此处双端兼容）
 TOOL_ALIASES = {"write": "write_to_file", "edit": "replace_in_file",
-                "bash": "execute_bash", "run_command": "execute_bash"}
+                "bash": "execute_bash", "run_command": "execute_bash",
+                "execute_command": "execute_bash"}
 
 # Bash 白名单工具（合法 .meta.yaml / contract.yaml 管理入口）
 BASH_WHITELIST = (".ws/bin/ws_meta.py", ".ws/bin/ws_new_task.sh",
                   ".ws/bin/ws_board.py", ".ws/bin/ws_gate.py")
+# v3.7（BUG-4）：白名单仅在"首条命令即合法管理入口"时生效，且命令不得携带链式写入
+WHITELIST_CMD_RE = re.compile(
+    r"^\s*(?:python3?\s+|bash\s+)?(?:\S*/)?"
+    r"(?:ws_meta\.py|ws_new_task\.sh|ws_board\.py|ws_gate\.py)\b")
+CHAIN_WRITE_RE = re.compile(
+    r">>|[^>]>|tee\b|truncate\b|sed\s+(?:-[a-z]+\s+)*-i\b|"
+    r"perl\s+(?:-[a-z]+\s+)*-i\b|dd\s+.*of=", re.I)
+# python -c 内联脚本写意图（限定写模式，避免 open('r') 读取误报）
+PYC_WRITE_INTENT_RE = re.compile(
+    r"open\([^)]*['\"][wax+][b]?['\"]|\.write_text\(|\.write_bytes\(|\.write\(")
 
 META_RE = re.compile(r"(?<![\w.])\.meta\.yaml", re.I)
 CONTRACT_RE = re.compile(r"(?<![\w.])contract\.yaml", re.I)
 BASH_WRITE_RE = re.compile(r"(?:>\s|>>\s|sed\s+(-[a-z]+\s+)*-i\b|\btee\b|\btruncate\b|"
                            r"perl\s+(-[a-z]+\s+)*-i\b|dd\s+.*of=)", re.I)
-CONTRACT_APPROVED_TRUE_RE = re.compile(r"^approved:\s*(?:true|yes|1)\s*$", re.I | re.M)
+# v3.7 修复（BUG-4）：容忍行尾注释——旧版 ^approved:\s*true\s*$ 对
+# "approved: true  # user said ok" 放行，绕过契约自批拦截
+CONTRACT_APPROVED_TRUE_RE = re.compile(
+    r"^approved:\s*(?:true|yes|1)(?:\s+#.*)?\s*$", re.I | re.M)
 
 
 def fail_open(msg):
@@ -118,10 +133,16 @@ def check_write_tool(tool_name, params, root):
     path = _extract_path(params)
     if not path:
         return None
-    if not _is_below(path if os.path.isabs(path) else os.path.join(root, path), root):
+    # v3.7 修复（BUG-4）：统一以 root 锚定绝对路径——旧版 L121 用 root 拼接、
+    # L103/124/152 用 os.path.abspath（依赖进程 cwd），cwd != root 时 rel 计算错位
+    abs_path = os.path.abspath(path if os.path.isabs(path) else os.path.join(root, path))
+    if not _is_below(abs_path, root):
         return None
-    base = os.path.basename(path).lower()
-    task_dir = _task_root(path, root) or os.path.dirname(os.path.abspath(path))
+    base = os.path.basename(abs_path).lower()
+    # v3.7 修复（BUG-4）：独立 real_task_dir 判定"是否任务区"——非任务区直接跳过 4/5，
+    # 消除旧版 task_dir 被 os.path.dirname 兜底赋值导致的死代码
+    real_task_dir = _task_root(abs_path, root)
+    task_dir = real_task_dir or os.path.dirname(abs_path)
 
     # 1. 小写 .meta.yaml 直写（封存内核只查大写变体）
     if base == ".meta.yaml":
@@ -129,9 +150,9 @@ def check_write_tool(tool_name, params, root):
                 "(v3.6 补漏：大小写不敏感). Use '.ws/bin/ws_meta.py patch' instead.")
 
     # 3. contract.yaml 状态触发式拦截
-    if base == "contract.yaml" and _is_below(task_dir, root):
-        status = _task_status(task_dir)
-        approved_receipt = os.path.join(task_dir, ".ws_state", ".contract_approved.json")
+    if base == "contract.yaml" and real_task_dir and _is_below(real_task_dir, root):
+        status = _task_status(real_task_dir)
+        approved_receipt = os.path.join(real_task_dir, ".ws_state", ".contract_approved.json")
         # 已批准 → 契约冻结（修订须先 ws_gate.py approve --revoke）
         if os.path.isfile(approved_receipt):
             return ("contract.yaml 已批准冻结（.ws_state/.contract_approved.json 存在）。"
@@ -147,10 +168,10 @@ def check_write_tool(tool_name, params, root):
         return None
 
     # 4/5 仅对任务目录生效（projects/ 或 scratch/ 之下）
-    if task_dir is None or not _is_below(os.path.join(task_dir, "x"), root):
+    if real_task_dir is None or not _is_below(os.path.join(real_task_dir, "x"), root):
         return None
-    rel = os.path.relpath(os.path.abspath(path), task_dir).replace("\\", "/")
-    status = _task_status(task_dir)
+    rel = os.path.relpath(abs_path, real_task_dir).replace("\\", "/")
+    status = _task_status(real_task_dir)
 
     # 4. 已封印任务产物只读
     if status in ("done", "delivered") and (
@@ -203,10 +224,11 @@ def check_bash(cmd, root):
     if not cmd or not isinstance(cmd, str):
         return None
 
-    def whitelisted():
-        return any(w in cmd for w in BASH_WHITELIST)
-
-    if whitelisted():
+    # v3.7 修复（BUG-4）：白名单收紧——旧版 any(w in cmd) 全局子串匹配，
+    # "echo x > .meta.yaml # .ws/bin/ws_meta.py" 这类尾注即可绕过。
+    # 现要求：首条命令即合法管理入口，且全命令（剥离引号段后）无链式写入。
+    stripped = re.sub(r"'[^']*'|\"[^\"]*\"", "", cmd)
+    if WHITELIST_CMD_RE.match(cmd) and not CHAIN_WRITE_RE.search(stripped):
         return None
 
     # 2. Bash 直改 .meta.yaml / contract.yaml（v3.6：按目标路径归属判定，
@@ -220,6 +242,17 @@ def check_bash(cmd, root):
         if CONTRACT_RE.search(tgt):
             return ("Writing contract.yaml via shell is forbidden. 契约批准仅能由 "
                     "'.ws/bin/ws_gate.py approve' 签发；修改请用 Write/Edit（未批准前允许）。")
+
+    # v3.7（BUG-4）：启发式拦截 python -c 内联脚本写 .meta.yaml / contract.yaml
+    # （限定写模式 'w' 等，读取 open 不误伤）
+    for m in re.finditer(r"python3?\s+(?:-\S+\s+)*-c\s+(?:'[^']*'|\"[^\"]*\")", cmd, re.I):
+        inline = m.group(0)
+        hit = META_RE.search(inline) or CONTRACT_RE.search(inline)
+        if hit and PYC_WRITE_INTENT_RE.search(inline):
+            kind = ".meta.yaml" if META_RE.search(inline) else "contract.yaml"
+            return ("Inline python writing %s is forbidden by Harness guardrail "
+                    "(BUG-4 补漏). Use '.ws/bin/ws_meta.py patch' / 'ws_gate.py approve' instead."
+                    % kind)
     return None
 
 

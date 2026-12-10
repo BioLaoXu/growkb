@@ -9,6 +9,7 @@
 
 import os
 import re
+import json
 import glob
 import datetime
 from typing import Any, Dict, List  # noqa: E402
@@ -258,8 +259,14 @@ def atomic_patch_meta(task_meta_path, updates, expected_rev=None):
                 return {'ok': False, 'rev': cur_rev,
                         'error': 'rev 不一致（磁盘=%d，预期=%d），拒绝覆写' % (cur_rev, expected_rev)}
             for k, v in updates.items():
-                text = _replace_meta_field(text, str(k), str(v),
-                                           isinstance(v, (list, dict)))
+                # v3.7 修复（BUG-3）：list/dict 禁止 str(v)（Python repr 的 None/True 不是
+                # YAML 关键字，读回变 'None' 字符串污染）。json.dumps 是合法 YAML 1.2
+                # 流式子集：None→null、True→true，且保持单行，与既有解析完全兼容。
+                if isinstance(v, (list, dict)):
+                    text = _replace_meta_field(text, str(k),
+                                               json.dumps(v, ensure_ascii=False), True)
+                else:
+                    text = _replace_meta_field(text, str(k), str(v))
             fd, tmp = tempfile.mkstemp(dir=tdir, suffix='.tmp')
             with os.fdopen(fd, 'w', encoding='utf-8') as fh:
                 fh.write(text)
@@ -431,11 +438,12 @@ def seal_task(task_dir, grade=None, no_memory=False, force_reason=None):
                               'failed=%s；修正后重跑 ws_gate.py。'
                               % (receipt.get('failed_reasons') or []))}
         cur_fp = scripts_fingerprint(task_dir)
-        if receipt.get('scripts_sha256') and receipt['scripts_sha256'] != cur_fp \
-                and not force_reason:
+        # v3.7 修复（BUG-6.4）：指纹强制比对——回执缺失 scripts_sha256 或被改成 ""/null
+        # 也一律拒绝（旧版空值短路会绕过审后偷改拦截）；--force-reason 仍可显式声明原因
+        if receipt.get('scripts_sha256') != cur_fp and not force_reason:
             return {'ok': False,
-                    'error': ('收尾门禁：scripts/ 指纹与门禁回执不一致（审后偷改拦截）。'
-                              '修改脚本后必须重跑 ws_gate.py 重新签发回执。')}
+                    'error': ('收尾门禁：scripts/ 指纹与门禁回执不一致（审后偷改拦截，'
+                              '回执缺指纹同样拒绝）。修改脚本后必须重跑 ws_gate.py 重新签发回执。')}
     # grade：缺省取回执 gate_score；显式传入必须 >=0.8
     if grade is not None:
         try:

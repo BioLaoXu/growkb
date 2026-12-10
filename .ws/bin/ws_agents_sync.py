@@ -176,6 +176,9 @@ def check_status(plan, state, roles):
             problems.append("%s: 内容与配置漂移（需重跑 sync）" % target)
         elif act == "create":
             problems.append("%s: 缺失（需重跑 sync）" % target)
+        elif act == "remove":
+            # v3.7 修复（BUG-6.6）：--check 漏检 enabled:false 残留 .md
+            problems.append("%s: 角色已禁用但残留旧 .md（需重跑 sync 清理）" % target)
         if content and "{{" in content and "}}" in content:
             problems.append("%s: 存在未替换占位符" % target)
     print("== 候选模型状态 ==")
@@ -234,8 +237,9 @@ def cmd_model_reset(args, roles, state, tdir):
         if role not in roles:
             print("[error] 未知角色: %s" % role)
             return 1
-        old = pointer_of(state, role)
         cands = candidates(roles[role])
+        # v3.7 修复（BUG-6.6）：候选列表缩短后旧指针可能越界，钳位到末位防 IndexError
+        old = min(pointer_of(state, role), len(cands) - 1)
         state.setdefault("pointers", {})[role] = 0
         print("%s 指针归零: [%d] %s -> [0] %s" % (role, old, cands[old], cands[0]))
     save_state(state)

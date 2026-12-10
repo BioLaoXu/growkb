@@ -18,6 +18,9 @@ TOOL_NAME_ALIASES = {
     "Write": "write_to_file",
     "Edit": "replace_in_file",
     "Bash": "execute_bash",
+    "execute_command": "execute_bash",   # v3.7（BUG-4）：IDE 风格 Bash 别名补漏
+    "write_to_file": "write_to_file",
+    "replace_in_file": "replace_in_file",
 }
 
 

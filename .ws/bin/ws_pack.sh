@@ -84,6 +84,9 @@ if [[ -z "$outdir" ]]; then
     outdir="$WS_ROOT/$proj_rel"
   fi
 fi
+# v3.7（四.3）：mktemp 临时物统一落 WS_TMP_ROOT（默认 /data/tmp），不占根分区
+export TMPDIR="${WS_TMP_ROOT:-/data/tmp}"
+mkdir -p "$TMPDIR" 2>/dev/null || true
 mkdir -p "$outdir"
 out="$outdir/${contract}_${name_part}_$(today).${fmt}"
 rel_out="${out#$WS_ROOT/}"          # META 里存相对工作空间根目录的路径，换机器也不失效

@@ -20,6 +20,7 @@ import tempfile
 TABLE_EXT = {".txt", ".tsv", ".csv"}
 FIGURE_EXT = {".png", ".pdf", ".svg"}
 MANIFEST_NAME = "run_manifest.json"
+WS_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def sha256_file(path):
@@ -70,10 +71,16 @@ def capture(task_dir):
     # 环境
     env = {"python": sys.version.split()[0], "R": _r_version()}
     try:
-        kb_head = subprocess.run(["git", "-C", os.path.join(task_dir, ".kb"),
-                                  "rev-parse", "--short", "HEAD"],
-                                 capture_output=True, text=True, timeout=10)
-        env["kb_head"] = kb_head.stdout.strip() or None
+        # v3.7 修复（BUG-5）：.kb 在工作空间根而非任务目录，任务目录下永远抓不到 HEAD
+        kb_dir = next((p for p in (os.path.join(WS_ROOT, ".kb"),
+                                   os.path.join(task_dir, ".kb"))
+                       if os.path.isdir(p)), None)
+        kb_head = None
+        if kb_dir:
+            kb_head = subprocess.run(["git", "-C", kb_dir,
+                                      "rev-parse", "--short", "HEAD"],
+                                     capture_output=True, text=True, timeout=10)
+        env["kb_head"] = (kb_head.stdout.strip() if kb_head else "") or None
     except Exception:
         env["kb_head"] = None
 
@@ -136,6 +143,7 @@ def capture(task_dir):
         "results": results,
     }
     out = os.path.join(rdir, MANIFEST_NAME)
+    os.makedirs(rdir, exist_ok=True)   # v3.7 修复（BUG-5）：无 results/ 的 L1 任务不再崩溃
     atomic_write_json(out, manifest)
     print(json.dumps({"ok": True, "manifest": out,
                       "n_scripts": len(scripts), "n_results": len(results)},
@@ -162,14 +170,23 @@ def diff(path_a, path_b):
         if ra.get(key) != rb.get(key):
             diff_files.append(key)
 
+    # v3.7 修复（BUG-5）：表头/列结构变更属结构级分歧，必须降级为 DIVERGED 并点名
+    schema_diff_files = []
+    for key in sorted(set(ra) & set(rb)):
+        if (ra.get(key) or {}).get("header") != (rb.get(key) or {}).get("header"):
+            schema_diff_files.append(key)
+
     same_sets = (set(sa) == set(sb)) and (set(ra) == set(rb))
     if not diff_files:
         verdict = "BIT_IDENTICAL"
+    elif schema_diff_files:
+        verdict = "DIVERGED"
     elif same_sets:
         verdict = "SCHEMA_MATCH_VALUE_DIFF"
     else:
         verdict = "DIVERGED"
     print(json.dumps({"ok": True, "verdict": verdict, "diff_files": diff_files[:50],
+                      "schema_diff_files": schema_diff_files[:20],
                       "n_diff": len(diff_files)}, ensure_ascii=False, indent=2))
     return 0 if verdict == "BIT_IDENTICAL" else 1
 

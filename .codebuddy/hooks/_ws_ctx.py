@@ -39,6 +39,10 @@ def find_active_task(root=None):
     if not cands:
         return None, 0
     cands.sort(reverse=True)
+    # v3.7 修复（BUG-6.1）：多 wip 并存时优先取存在 contract.yaml 的最新任务
+    for _, d in cands:
+        if os.path.isfile(os.path.join(d, 'contract.yaml')):
+            return d, len(cands)
     return cands[0][1], len(cands)
 
 
@@ -58,7 +62,12 @@ def contract_summary_lines(task_dir, max_lines=30):
     """生成活跃契约摘要行（≤ max_lines）。失败时返回已累积的行（fail-open）。"""
     lines = []
     try:
-        c = _load_contract(task_dir) or {}
+        c = _load_contract(task_dir)
+        if c is None:
+            # v3.7 修复（BUG-6.1）：无 contract.yaml 的老 wip 任务直接返回空，
+            # 不再泄漏 2 行空 "⚡ Active Contract" 头
+            return []
+        c = c or {}
         lines.append('⚡ Active Contract（Authority: overrides stale chat history）')
         lines.append('task_dir: %s' % os.path.relpath(task_dir, project_root()))
         for key in ('profile', 'mode', 'skill_id', 'approved', 'executor_tier'):

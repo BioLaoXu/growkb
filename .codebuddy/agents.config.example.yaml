@@ -25,7 +25,7 @@ roles:
     mode: agentic
     permissionMode: plan              # 5.0 规范：plan 模式保证只读探查
     tools: [Read, Grep, Glob]
-    disable-model-invocation: false    # 仅允许由主控/规划点名委派
+    disable-model-invocation: false   # 5.0 实测：true 会把角色整体移出可委派清单（非官方文档语义），全部角色必须 false
     description: 只读探查生产目录、表头与 .kb 先例，回传 <=40 行结构化简报
   bio-planner:
     enabled: true
@@ -39,14 +39,14 @@ roles:
     model: [hy4flash-free, hy4flash, glm-5.3-flash, deepseek-v4.1-flash]   # 用户 2026-12-10 拍板
     mode: agentic
     tools: [Read, Grep, Glob, Write, Edit, Bash]
-    disable-model-invocation: true
+    disable-model-invocation: false   # BUG-1 修复（2026-12-10 拍板）：true 实机整体移出可委派清单，双层执行架构恢复
     description: 在独立干净上下文中严格按已批准的 contract.yaml 执行脚本、绘图与报告初稿
   bio-executor-pro:                   # 兜底升档强模型执行员
     enabled: true
     model: "reasoning"                # 强编码/强推理别名（可覆盖为旗舰模型 ID）
     mode: agentic
     tools: [Read, Grep, Glob, Write, Edit, Bash]
-    disable-model-invocation: true
+    disable-model-invocation: false   # BUG-1 修复：pro 兜底升档必须可委派
     description: 兜底升档执行员：触发熔断、审稿返工未通过或高难任务时接管攻坚
   bio-reviewer:
     enabled: true

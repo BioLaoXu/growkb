@@ -31,6 +31,9 @@ done
 
 [[ -n "$outdir" ]] || outdir="$WS_ROOT/.ws/backup"
 mkdir -p "$outdir"
+# v3.7（四.3）：mktemp 临时物统一落 WS_TMP_ROOT（默认 /data/tmp），不占根分区
+export TMPDIR="${WS_TMP_ROOT:-/data/tmp}"
+mkdir -p "$TMPDIR" 2>/dev/null || true
 
 list="$(mktemp)"
 cleanup() { rm -f "$list"; }
@@ -42,9 +45,15 @@ for scope in projects scratch; do
   (cd "$WS_ROOT" && find "$scope" -type f \
       \( -name '.meta.yaml' -o -name '.project.yaml' -o -name '.index.md' \
          -o -name '.notes.md' -o -name 'report.md' \
+         -o -name 'contract.yaml' -o -name 'plan.md' \
+         -o -path '*/.ws_state/*.json' \
          -o -path '*/scripts/*.R' -o -path '*/scripts/*.py' \
          -o -path '*/scripts/*.sh' -o -path '*/scripts/*.Rmd' \) -print0)
 done >> "$list"
+
+# ①b v3.7（四.3）：多智能体配置纳入备份（换机重建 agents/*.md 靠它）
+[[ -f "$WS_ROOT/.codebuddy/agents.config.yaml" ]] && printf '%s\0' '.codebuddy/agents.config.yaml' >> "$list"
+[[ -f "$WS_ROOT/.codebuddy/agents.config.example.yaml" ]] && printf '%s\0' '.codebuddy/agents.config.example.yaml' >> "$list"
 
 # ② 工具区：管理脚本 + 模板（README 有规范可重建，但进了备份恢复更快）
 (cd "$WS_ROOT" && find .ws/bin .ws/templates -type f -not -path '*/__pycache__/*' -print0) >> "$list"

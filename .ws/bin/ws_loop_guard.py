@@ -55,6 +55,16 @@ def _extract_exit_code(obj):
             v = resp.get(key)
             if isinstance(v, (int, float)):
                 return int(v)
+        # v3.7 修复（BUG-6.5）：宿主只传 is_error 布尔（无数字退出码）的形态计入
+        if resp.get("is_error") or resp.get("isError"):
+            return 1
+        # 文本形态（content/stderr/output）里带 exit code 信息的也计入
+        for key in ("content", "stderr", "output"):
+            v = resp.get(key)
+            if isinstance(v, str):
+                m = re.search(r"(?:exit[_ ]?code|returncode|rc)\D{0,5}(\d+)", v, re.I)
+                if m:
+                    return int(m.group(1))
         # 嵌套一层
         for v in resp.values():
             if isinstance(v, dict):
@@ -117,7 +127,9 @@ def main():
                             alert = LOOP_FAIL_MSG
                 elif tool_name in WRITE_TOOLS:
                     fp = _extract_file_path(obj)
-                    if "/scripts/" in fp.replace("\\", "/"):
+                    # v3.7 修复（BUG-6.5）：相对路径 "scripts/01_x.R" 也计入（旧版只认 /scripts/）
+                    norm = fp.replace("\\", "/")
+                    if "/scripts/" in norm or norm.startswith("scripts/"):
                         edits = state["script_edits"]
                         edits[fp] = int(edits.get(fp, 0)) + 1
                         if int(edits[fp]) >= 4:

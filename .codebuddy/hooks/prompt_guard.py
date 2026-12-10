@@ -29,6 +29,14 @@ def _mtime(p):
         return 0.0
 
 
+def _stamp(p):
+    """标记文件的 ISO 时间戳；旧版无内容标记时返回 None（回退 mtime 比较）。"""
+    try:
+        return datetime.datetime.fromisoformat(open(p, encoding='utf-8').read().strip())
+    except Exception:
+        return None
+
+
 def reinject_context():
     """压缩后首轮单次重注入；无快照 / 已注入 / 无活跃任务时返回 ''。"""
     task_dir, _ = find_active_task(ROOT)
@@ -37,7 +45,12 @@ def reinject_context():
     snap, last_compact, last_injected = snapshot_paths(task_dir)
     if not os.path.isfile(snap) or not os.path.isfile(last_compact):
         return ''
-    if _mtime(last_compact) <= _mtime(last_injected):
+    # v3.7 修复（BUG-6.6）：优先比较文件内 ISO 时间戳，避免同秒/粗粒度 mtime 碰撞漏判
+    c, i = _stamp(last_compact), _stamp(last_injected)
+    if c is not None and i is not None:
+        if c <= i:
+            return ''
+    elif _mtime(last_compact) <= _mtime(last_injected):
         return ''
     try:
         with open(last_injected, 'w') as fh:
@@ -79,6 +92,8 @@ def title_suggestion(prompt, conv):
     if os.path.exists(marker):
         return ''
     try:
+        # v3.7 修复（BUG-6.6）：自定义 WS_TMP_ROOT 目录不存在时先建，避免标记写失败
+        os.makedirs(os.path.dirname(marker), exist_ok=True)
         open(marker, 'w').write('1')
     except Exception:
         pass

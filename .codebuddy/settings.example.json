@@ -38,7 +38,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Write|Edit|Bash",
+        "matcher": "Write|Edit|Bash|execute_command|write_to_file|replace_in_file",
         "hooks": [
           {
             "type": "command",

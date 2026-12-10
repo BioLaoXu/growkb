@@ -128,8 +128,7 @@ def check_meta(task_dir):
 
 
 def check_contract(task_dir, profile):
-    if profile == "engineering":
-        return True, "engineering profile 跳过 contract_check"
+    # v3.7 修复（BUG-6.3）：engineering 不再整项跳过——同样校验 approved + 凭据哈希 + 预期产物
     contract, cpath = load_contract(task_dir)
     if contract is None:
         return False, "contract.yaml 不存在（模板 .ws/templates/contract.yaml.tmpl）"
@@ -247,6 +246,19 @@ def check_acceptance(task_dir):
         text = open(ap, encoding="utf-8", errors="replace").read()
         if not re.search(r"视检|图检|视觉|读图|visual", text, re.I):
             return False, "含图任务但 ACCEPTANCE.md 无图视检结论（bio-reviewer 或人工填写）"
+        # v3.7 修复（BUG-2）：模板默认值本身就含"图视检"字样，裸关键词必然自匹配——
+        # 必须抽取结论行的值并拒绝占位符（PENDING/TODO/待填）。
+        placeholder_re = re.compile(r"\b(?:PENDING|TODO|TBD)\b|待填|待补|未检", re.I)
+        m = re.search(r"图视检结论[^：\n:]*[：:]\s*(.+)", text)
+        if m:
+            val = m.group(1).strip()
+            if not val or len(val) < 4 or placeholder_re.search(val):
+                return False, "图视检结论为占位/未回填（PENDING 不算通过——逐图读图后回填真实结论）"
+        elif re.search(r"PENDING\s*[—\-–]", text, re.I):
+            return False, "图视检结论为占位文本（PENDING）"
+        # mid-work gate 行同为模板 PENDING 默认值，一并拦截
+        if re.search(r"(中途停顿|mid[- ]?work)[^\n]*\bPENDING\b", text, re.I):
+            return False, "Mid-Work Gate 结论为占位文本（PENDING）——复核后回填"
     return True, "acceptance ok"
 
 
@@ -275,16 +287,27 @@ def check_evidence(task_dir, profile):
     rp = os.path.join(task_dir, "report.md")
     if not os.path.isfile(rp):
         return True, "无 report.md（跳过）"
-    tables = {os.path.basename(p): p for p in _result_tables(task_dir)}
+    # v3.7 修复（BUG-6.4）：同名 basename 表不再静默覆盖——同时登记相对路径键，
+    # 证据键可写 mouse/qc.summary.tsv 精确定位；裸 basename 命中多条时报错提示补子路径
+    tables = {}
+    for p in _result_tables(task_dir):
+        rel = os.path.relpath(p, task_dir).replace(os.sep, "/")
+        tables.setdefault(os.path.basename(p), []).append(p)
+        tables.setdefault(rel, []).append(p)
     text = open(rp, encoding="utf-8", errors="replace").read()
     keys = EVIDENCE_KEY_RE.findall(text)
     fails = []
     for name, attrs in keys:
         base = os.path.basename(name)
-        fp = tables.get(base)
-        if fp is None:
+        cands = tables.get(name) or tables.get(base) or []
+        if not cands:
             fails.append("证据表不存在: %s" % name)
             continue
+        if len(cands) > 1 and name == base:
+            fails.append("证据表重名: %s（%d 张，证据键须写子路径如 %s）"
+                         % (base, len(cands), cands[0][len(task_dir) + 1:]))
+            continue
+        fp = cands[0]
         m = re.search(r"rows=(\d+)", attrs)
         if m:
             with open(fp, encoding="utf-8", errors="replace") as fh:
@@ -313,7 +336,8 @@ def check_review(task_dir, profile, mode):
     if verdict.get("verdict") != "pass":
         return False, "冷审裁决 verdict=%s（非 pass）" % verdict.get("verdict")
     cur = scripts_fingerprint(task_dir)
-    if verdict.get("scripts_sha256") and verdict["scripts_sha256"] != cur:
+    # v3.7 修复（BUG-6.4）：指纹强制比对——缺失或被改成 ""/null 也一律拒绝（防绕过）
+    if verdict.get("scripts_sha256") != cur:
         return False, "冷审后 scripts/ 被改动（指纹不一致）——重新冷审或重跑 record-review"
     return True, "review ok（round=%s 指纹一致）" % verdict.get("round")
 
@@ -340,8 +364,18 @@ def cmd_approve(args):
     if args.revoke:
         if os.path.isfile(receipt_p):
             os.remove(receipt_p)
+            # v3.7 修复（BUG-6.2）：凭据作废的同时把 approved 翻回 false——否则解冻后
+            # Agent 全量覆写修订契约时残留 approved: true 会被自批守卫拦死
+            try:
+                text = open(cpath, encoding="utf-8").read()
+                new_text, n = re.subn(r"^approved:\s*(?:true|yes|1)(\s+#.*)?\s*$",
+                                      "approved: false", text, count=1, flags=re.M)
+                if n:
+                    atomic_write_text(cpath, new_text)
+            except Exception:
+                pass
             print(json.dumps({"ok": True, "revoked": True,
-                              "hint": "凭据已作废，契约解冻；修订后重跑 approve 重批"},
+                              "hint": "凭据已作废，契约解冻（approved 已翻回 false）；修订后重跑 approve 重批"},
                              ensure_ascii=False))
             return 0
         print(json.dumps({"ok": False, "error": "无批准凭据可作废"}, ensure_ascii=False))
@@ -414,7 +448,6 @@ def cmd_record_review(args):
 
 def run_gate(args):
     task_dir = os.path.abspath(args.task_dir)
-    profile = args.profile or "bioinfo"
     if not os.path.isdir(task_dir):
         print(json.dumps({"ok": False, "error": "任务目录不存在：%s" % task_dir},
                          ensure_ascii=False))
@@ -423,6 +456,14 @@ def run_gate(args):
     contract, _ = load_contract(task_dir)
     if isinstance(contract, dict) and contract.get("mode"):
         mode = str(contract["mode"])
+    # v3.7 修复（BUG-6.3）：未显式传 --profile 时按 contract.yaml 的 profile 自动推断，
+    # L1 engineering 任务不再被默认 bioinfo 误报缺 report.html
+    profile = args.profile
+    if profile is None and isinstance(contract, dict) and \
+            contract.get("profile") in ("bioinfo", "engineering"):
+        profile = contract["profile"]
+    if profile is None:
+        profile = "bioinfo"
 
     checks, failed = {}, []
     results = [

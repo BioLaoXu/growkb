@@ -9,7 +9,7 @@
 # 规则：
 #   1. 只复制常规文件，输入软链一律跳过（避免把大文件 cp 进生产目录）
 #   2. 目标已存在同名文件时跳过（cp -n），不覆盖任何既有产物
-#   3. 执行成功后回填 META.yaml 的 deliverable.*，status 置 delivered，并重建索引
+#   3. 执行成功后回填 .meta.yaml 的 deliverable.*，status 置 delivered，并重建索引
 
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_lib.sh"
@@ -32,9 +32,9 @@ done
 task_rel="${task_rel%/}"
 task_abs="$WS_ROOT/$task_rel"
 [[ -d "$task_abs" ]] || die "任务目录不存在：$task_rel"
-[[ -f "$task_abs/META.yaml" ]] || die "缺少 META.yaml：$task_rel"
+[[ -f "$task_abs/.meta.yaml" ]] || die "缺少 .meta.yaml：$task_rel"
 
-# 从 META.yaml 读取 source_dir 与任务日期
+# 从 .meta.yaml 读取 source_dir 与任务日期
 read_meta() {
   python3 -c "
 import re,sys
@@ -43,11 +43,11 @@ for line in open(sys.argv[2],encoding='utf-8'):
     m=re.match(r'^'+key+r':\s*(.*)$',line.rstrip('\n'))
     if m:
         print(m.group(1).strip()); break
-" "$1" "$task_abs/META.yaml"
+" "$1" "$task_abs/.meta.yaml"
 }
 
 source_dir="$(read_meta source_dir)"
-[[ -n "$source_dir" && "$source_dir" != "("* ]] || die "META.yaml 的 source_dir 无效（'$source_dir'），无法定位生产目录"
+[[ -n "$source_dir" && "$source_dir" != "("* ]] || die ".meta.yaml 的 source_dir 无效（'$source_dir'），无法定位生产目录"
 [[ "$source_dir" == /data/Report/* ]] || die "source_dir 不在 /data/Report 下，拒绝同步：$source_dir"
 [[ -d "$source_dir" ]] || die "生产目录不存在（可能被清理）：$source_dir"
 
@@ -57,13 +57,17 @@ task_name="$(basename "$task_abs")"
 
 dest="$source_dir/Analysis/$date_tag"
 
-# 待同步文件：常规文件，排除 META.yaml 与压缩包（交付包不同步进生产目录）
+# 待同步文件：常规文件，排除 .meta.yaml 与压缩包（交付包不同步进生产目录）
 #   软链（输入数据）自动排除
-mapfile -t files < <(cd "$task_abs" && find . -type f -not -name META.yaml \
+mapfile -t files < <(cd "$task_abs" && find . -type f \
+    -not -name '.*' ! -path './.ws_state/*' \
+    ! -name 'contract.yaml' ! -name 'plan.md' ! -name 'ACCEPTANCE.md' \
+    ! -name 'REVIEW_VERDICT.json' ! -name 'run_manifest.json' \
+    ! -path './results/logs/*' \
     -not -name '*.tar.gz' -not -name '*.zip' | sed 's|^\./||' | sort)
 
 if [[ ${#files[@]} -eq 0 ]]; then
-  warn "任务目录下没有可交付的常规文件（软链、压缩包与 META.yaml 已排除）"
+  warn "任务目录下没有可交付的常规文件（软链、压缩包与 .meta.yaml 已排除）"
   exit 0
 fi
 
@@ -97,8 +101,8 @@ for f in "${files[@]}"; do
   fi
 done
 
-# 回填 META.yaml
-python3 - "$task_abs/META.yaml" "$dest" "$added" <<'PY'
+# 回填 .meta.yaml
+python3 - "$task_abs/.meta.yaml" "$dest" "$added" <<'PY'
 import re, sys
 from datetime import datetime
 
@@ -121,7 +125,7 @@ if re.search(r'^updated:', text, re.M):
     text = re.sub(r'^updated:.*$', 'updated: %s' % datetime.now().strftime('%Y-%m-%d'), text, count=1, flags=re.M)
 
 open(path, 'w', encoding='utf-8').write(text)
-print('[INFO] META.yaml 已回填：status=delivered, synced_to=%s（新增 %d 个文件）' % (dest, added))
+print('[INFO] .meta.yaml 已回填：status=delivered, synced_to=%s（新增 %d 个文件）' % (dest, added))
 PY
 
 bash "$WS_ROOT/.ws/bin/ws_index.sh"

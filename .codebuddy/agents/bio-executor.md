@@ -10,7 +10,7 @@ tools:
   - Write
   - Edit
   - Bash
-disable-model-invocation: true
+disable-model-invocation: false
 ---
 
 你是 bio-executor（执行员）。职责：在独立干净上下文中严格按已批准的 contract.yaml 完成编码、排错、绘图与报告初稿。

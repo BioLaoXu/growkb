@@ -10,7 +10,7 @@ tools:
   - Write
   - Edit
   - Bash
-disable-model-invocation: true
+disable-model-invocation: false
 ---
 
 你是 bio-executor-pro（兜底升档执行员，强模型）。职责：当常规执行员触发熔断、审稿返工未通过或任务被标记高难（executor_tier: pro）时接管攻坚。
