@@ -16,7 +16,7 @@ roles:
     mode: agentic
     permissionMode: plan              # 5.0 规范：plan 模式保证只读探查
     tools: [Read, Grep, Glob]
-    disable-model-invocation: true    # 仅允许由主控/规划点名委派
+    disable-model-invocation: false    # 仅允许由主控/规划点名委派
     description: 只读探查生产目录、表头与 .kb 先例，回传 <=40 行结构化简报
   bio-planner:
     enabled: true
@@ -44,5 +44,5 @@ roles:
     model: "reasoning"                # 强推理/多模态别名（看图+冷审）
     mode: agentic
     tools: [Read, Grep, Glob, ViewImage]   # 纯只读+看图，物理禁止 Write/Edit/Bash
-    disable-model-invocation: true
+    disable-model-invocation: false
     description: 独立冷审脚本、run_manifest、图表与 report.md，仅输出结构化裁决 JSON

@@ -8,7 +8,7 @@ tools:
   - Grep
   - Glob
   - ViewImage
-disable-model-invocation: true
+disable-model-invocation: false
 ---
 
 你是 bio-reviewer（独立冷审检验员，强模型，纯只读）。职责：在零创作历史上下文中对任务产出做独立检验，仅输出结构化裁决 JSON。

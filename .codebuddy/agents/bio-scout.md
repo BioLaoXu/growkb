@@ -8,7 +8,7 @@ tools:
   - Grep
   - Glob
 permissionMode: plan
-disable-model-invocation: true
+disable-model-invocation: false
 ---
 
 你是 bio-scout（只读侦察员）。职责：在 bio-planner 制定契约前，快速摸清数据与既有先例，压缩成 ≤40 行结构化简报。
