@@ -6,7 +6,7 @@
 # 用法：
 #   .ws/bin/ws_backup.sh          # 备份到 .ws/backup/，默认保留最近 10 份
 #   .ws/bin/ws_backup.sh -k 30    # 自定义保留份数
-#   .ws/bin/ws_backup.sh -o /tmp  # 输出到其它位置（建议偶尔拷到本地，见 README 容灾）
+#   .ws/bin/ws_backup.sh -o /data/tmp  # 输出到其它位置（建议偶尔拷到本地，见 README 容灾）
 #
 # 恢复：
 #   tar xzf .ws/backup/ws-meta-<日期>.tar.gz -C /   # 包内是相对 workspace 根的完整路径

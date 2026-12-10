@@ -166,7 +166,8 @@ do_handover() {
   command -v ssh >/dev/null && command -v scp >/dev/null || die "需要 ssh/scp"
 
   local tmp
-  tmp=$(mktemp /tmp/ws-handover-XXXXXX.tar.gz)
+  # 本地打包临时目录走 WS_TMP_ROOT（默认 /data/tmp）；远端主机侧 /tmp 属对方机器，保持不动
+  tmp=$(mktemp "${WS_TMP_ROOT:-/data/tmp}/ws-handover-XXXXXX.tar.gz")
   bash "$0" pack -o "$tmp" >/dev/null
   info "传输 → $dest"
   scp -q "$tmp" "$host:/tmp/$(basename "$tmp")"

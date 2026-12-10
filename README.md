@@ -331,7 +331,7 @@ find projects scratch \( -name '.meta.yaml' -o -name '.project.yaml' \) -exec ch
 ```bash
 .ws/bin/ws_backup.sh            # 收尾后随手跑：元数据+任务脚本+工具区（KB 级），默认留 10 份
 tar tzf .ws/backup/ws-meta-<日期>.tar.gz         # 演练：看包内容
-tar xzf .ws/backup/ws-meta-<日期>.tar.gz -C /tmp/ws_restore_test && ls -R /tmp/ws_restore_test
+tar xzf .ws/backup/ws-meta-<日期>.tar.gz -C /data/tmp/ws_restore_test && ls -R /data/tmp/ws_restore_test
 ```
 
 - **每周**：`scp` 最新备份 tar 到本地（3-2-1 的"1 份异地"；工作空间内部的包挡不住整机事故）

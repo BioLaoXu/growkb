@@ -30,6 +30,7 @@ PORT = int(os.environ.get('WS_BOARD_PORT') or '8792')   # WS_BOARD_PORT 可起�
 BIND = '127.0.0.1'   # 2026-12-09 回滚：写接口无鉴权，不得暴露局域网（BUG-04）；如需直连须先加 Token
 INBOX = os.path.join(ROOT, '.inbox')
 TRASH = os.path.join(ROOT, '.trash')
+BOARD_LOG = os.path.join(os.environ.get('WS_TMP_ROOT', '/data/tmp'), 'ws_board.log')   # 与 ws_board.sh 的日志重定向同源
 
 def run(args):
     r = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, timeout=600)
@@ -535,7 +536,7 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception as e:
             return self._json({'ok':False,'error':{'message':'服务器异常：%s' % e,
                                'retriable':True,
-                               'next_steps':['稍后重试','查看 /tmp/ws_board.log']}}, 500)
+                               'next_steps':['稍后重试','查看 ' + BOARD_LOG]}}, 500)
         if isinstance(result, dict) and not result.get('ok'):
             err = result.get('error')
             if isinstance(err, str):
@@ -552,7 +553,7 @@ class Handler(SimpleHTTPRequestHandler):
                           '/api/trash/restore': ['原路径被占用则先移走占用者'],
                           '/api/trash/purge': ['输入 DELETE 确认才会执行']}
                 err['retriable'] = err.get('retriable', path in ('/api/accept',))
-                err['next_steps'] = common.get(path, ['查看 /tmp/ws_board.log'])
+                err['next_steps'] = common.get(path, ['查看 ' + BOARD_LOG])
         return self._json(result)
 
     EDITABLE = ('status','request','notes','species','sample_batch')
@@ -572,7 +573,7 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception as e:
             return self._json({'ok': False, 'error': {
                 'message': '会话解析失败：%s' % e, 'retriable': False,
-                'next_steps': ['查看 /tmp/ws_board.log']}}, 500)
+                'next_steps': ['查看 ' + BOARD_LOG]}}, 500)
         if sess is None:
             return self._json({'ok': False, 'error': {
                 'message': '未找到会话正本：' + sid, 'retriable': False,

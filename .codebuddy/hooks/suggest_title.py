@@ -3,7 +3,7 @@
 
 命名格式（用户约定）：批次_合同号_<日期>
 - 触发：消息含任务路径（projects/<年>/<批次>/…）或「受理 <批次>」指令
-- 每个会话只建议一次（/tmp 标记文件，按 conversation_id 去重）
+- 每个会话只建议一次（$WS_TMP_ROOT 标记文件，默认 /data/tmp，按 conversation_id 去重）
 - 合同号从项目 .project.yaml 反查；查不到时用批次号充当并去重
 """
 import json
@@ -44,7 +44,8 @@ def main():
     if not batch:
         print(json.dumps({'continue': True}))
         return
-    marker = '/tmp/ws-title-' + re.sub(r'[^\w-]', '', conv or prompt[:40])
+    marker = os.path.join(os.environ.get('WS_TMP_ROOT', '/data/tmp'),
+                          'ws-title-' + re.sub(r'[^\w-]', '', conv or prompt[:40]))
     if os.path.exists(marker):
         print(json.dumps({'continue': True}))
         return

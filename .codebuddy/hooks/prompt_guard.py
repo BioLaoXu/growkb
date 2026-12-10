@@ -5,7 +5,7 @@
 ① 压缩后单次重注入：仅当最近 wip 任务的 .last_compact 新于 .last_injected 时，
    通过 additionalContext 注入一次 contract_snapshot.md 内容并刷新 .last_injected
    ——平时零额外 token 开销，压缩后首轮自动恢复契约上下文；
-② 保留原 suggest_title.py 的会话命名建议（每会话仅一次，/tmp 标记去重）。
+② 保留原 suggest_title.py 的会话命名建议（每会话仅一次，$WS_TMP_ROOT 标记去重，默认 /data/tmp）。
 
 stdout 必须保持纯 JSON；fail-open。
 """
@@ -74,7 +74,8 @@ def title_suggestion(prompt, conv):
             batch = m2.group(1)
     if not batch:
         return ''
-    marker = '/tmp/ws-title-' + re.sub(r'[^\w-]', '', conv or prompt[:40])
+    marker = os.path.join(os.environ.get('WS_TMP_ROOT', '/data/tmp'),
+                          'ws-title-' + re.sub(r'[^\w-]', '', conv or prompt[:40]))
     if os.path.exists(marker):
         return ''
     try:

@@ -3,7 +3,7 @@
 """ws_loop_guard.py — PostToolUse 熔断守卫（防报错死循环与"静默换方法"）。
 
 挂在 .codebuddy/settings.json 的 PostToolUse（matcher 双端命名兼容）。
-状态按会话写 /tmp/ws_loop_state_<sid>.json，fcntl.flock 加锁防并行写坏。
+状态按会话写 $WS_TMP_ROOT/ws_loop_state_<sid>.json（默认 /data/tmp），fcntl.flock 加锁防并行写坏。
 
 触发条件：
 - Bash 族工具（bash/execute_bash/execute_command/run_command）非零退出
@@ -18,6 +18,8 @@ import json
 import os
 import re
 import sys
+
+WS_TMP_ROOT = os.environ.get("WS_TMP_ROOT", "/data/tmp")   # 临时根目录单一参数（默认 /data/tmp，禁写根分区 /tmp）
 
 BASH_TOOLS = {"bash", "execute_bash", "execute_command", "run_command"}
 WRITE_TOOLS = {"write_to_file", "edit_file", "replace_in_file", "write", "edit"}
@@ -87,7 +89,8 @@ def main():
                   or obj.get("conversation_id")
                   or os.environ.get("CODEBUDDY_SESSION_ID") or "anonymous")
         safe_sid = re.sub(r"[^\w-]", "", sid)[:80] or "anonymous"
-        state_path = "/tmp/ws_loop_state_%s.json" % safe_sid
+        state_path = os.path.join(WS_TMP_ROOT, "ws_loop_state_%s.json" % safe_sid)
+        os.makedirs(WS_TMP_ROOT, exist_ok=True)
 
         tool_name = str(obj.get("tool_name") or obj.get("toolName") or "").lower()
 
