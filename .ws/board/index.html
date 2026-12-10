@@ -13,9 +13,21 @@ tr:hover td{background:#16213b}
 .tag{padding:2px 8px;border-radius:4px;font-size:.8em;color:#0f172a;white-space:nowrap}
 button{background:#1e293b;color:#93c5fd;border:1px solid #334155;border-radius:4px;
 padding:3px 8px;cursor:pointer;font-size:.82em;margin:1px;white-space:nowrap}
-#tasks td:last-child{white-space:nowrap}
+#tasks td:nth-child(5){white-space:nowrap}   /* UI 批次：新列序下操作列=第 5 列 */
 button:hover{background:#334155} button.danger{color:#fca5a5;border-color:#7f1d1d}
 button.primary{background:#2563eb;color:#fff;border-color:#2563eb}
+/* UI 批次：任务路径折行收窄列宽 + 点击复制绝对路径；网页版会话摘要单行省略 */
+.path{display:inline-block;max-width:170px;word-break:break-all;cursor:pointer}
+.path:hover{text-decoration:underline;color:#93c5fd}
+.sess-1line{display:inline-block;max-width:150px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
+.sess-btns{white-space:nowrap}   /* 进入会话/详情强制单行 */
+/* UI 批次：二次点击确认态按钮 + 搜索框 × 快捷清空（有内容才显示） */
+button.armed{color:#fca5a5;border-color:#ef4444;background:#2a1215}
+.srch{position:relative;display:inline-flex;align-items:center}
+.srch input{padding-right:26px}
+.srch-x{position:absolute;right:3px;padding:0 5px;border:none;background:none;color:#64748b;font-size:1.1em;cursor:pointer;margin:0}
+.srch-x:hover{background:none;color:#e2e8f0}
+.srch input:placeholder-shown + .srch-x{display:none}
 .mut{color:#64748b;font-size:.85em} .wrap{max-width:1280px;margin:0 auto}
 details{background:#1e293b;border-radius:8px;padding:10px 14px;margin:10px 0}
 details label{display:inline-block;min-width:88px;font-size:.85em;color:#94a3b8}
@@ -43,14 +55,19 @@ width:560px;max-width:92vw;max-height:70vh;overflow:auto}
 #helpBody{font-size:.92em;line-height:1.55}
 #helpBody h2{border-bottom:1px solid #334155} #helpBody pre{background:#1e293b;padding:10px;border-radius:6px;overflow:auto}
 #helpBody code{background:#1e293b;padding:1px 5px;border-radius:3px}
+/* v2.1：窄屏横向滚动看全 8 列 + 侧边栏自适应收紧 */
+.tbl-wrap{overflow-x:auto;width:100%}
+.tbl-wrap table{min-width:760px}
+@media (max-width:720px){body{padding:8px}.bar input{width:100%}.wrap{padding:0 2px}details input,details textarea{width:100%!important;max-width:100%}}
 </style></head><body><div class="wrap">
 <h1>🛫 ControlTower · 工作空间看板 <span class="mut" id="time"></span></h1>
 <div class="bar">
   <select id="fStatus"><option value="">全部状态</option></select>
-  <input id="fText" placeholder="搜索：任务/批次/合同/产品/需求…" style="width:250px">
+  <span class="srch"><input id="fText" placeholder="搜索：任务/批次/合同/产品/需求…" style="width:250px"><button type="button" class="srch-x" onclick="clearSearch()" title="清空搜索">×</button></span>
   <label class="mut" style="font-size:.82em">每页</label><select id="fSize"></select>
   <button onclick="load()">刷新</button>
   <button class="primary" onclick="openHelp()">📖 帮助</button>
+  <button class="primary" onclick="openBatchSearch()">🔎 批次直查</button>
   <span class="mut" id="count"></span>
 </div>
 <details><summary>➕ 新建任务（建项目如缺 + 建任务 + 信息卡）</summary><br>
@@ -68,13 +85,13 @@ width:560px;max-width:92vw;max-height:70vh;overflow:auto}
   <label>备注</label><input name="notes" style="width:270px"><br><br>
   <button type="submit" class="primary">创建任务</button>
 </form></details>
-<h2>📥 待受理信息卡（.inbox/）</h2><table id="cards"><thead><tr>
-<th>批次</th><th>合同 / 产品</th><th>需求摘要</th><th>操作</th></tr></thead><tbody></tbody></table>
-<h2>📋 任务总表</h2><table id="tasks"><thead><tr>
-<th>状态</th><th>任务</th><th>批次 / 合同</th><th>产品</th><th>更新</th><th>需求摘要</th><th>会话</th><th>操作</th>
-</tr></thead><tbody></tbody></table>
+<h2>📥 待受理信息卡（.inbox/）</h2><div class="tbl-wrap"><table id="cards"><thead><tr>
+<th>批次</th><th>合同 / 产品</th><th>需求摘要</th><th>操作</th></tr></thead><tbody></tbody></table></div>
+<h2>📋 任务总表</h2><div class="tbl-wrap"><table id="tasks"><thead><tr>
+<th>状态</th><th>批次 / 合同</th><th>需求摘要</th><th>会话</th><th>操作</th><th>任务</th><th>产品</th><th>更新</th>
+</tr></thead><tbody></tbody></table></div>
 <details><summary>🗑 回收站（<span id="trashN">0</span>）—— 删除的任务在此，可找回</summary>
-<table id="trash"><thead><tr><th>条目</th><th>原路径</th><th>操作</th></tr></thead><tbody></tbody></table>
+<div class="tbl-wrap"><table id="trash"><thead><tr><th>条目</th><th>原路径</th><th>操作</th></tr></thead><tbody></tbody></table></div>
 </details>
 <div class="pager" id="pager"></div>
 <div class="mut" id="sum"></div>
@@ -87,7 +104,7 @@ width:560px;max-width:92vw;max-height:70vh;overflow:auto}
 <div id="toast"></div>
 <div id="sessMask" onclick="if(event.target===this)this.style.display='none'"><div id="sessBox">
   <h3 id="sessTitle"></h3><div id="sessList"></div>
-  <p class="mut" style="margin:8px 0 0">打开方式：IDE 聊天面板 → 历史会话 → 按标题/日期找到对应会话即可继续（当前 IDE 无外部深链，点击 ID 即复制）。</p>
+  <p class="mut" style="margin:8px 0 0">徽章含义：精确烙印=建卡时人工绑定；专一/批次命中=会话索引反查；全局巡检会话已折叠降噪。IDE 插件内可用「打开此会话 / 续接上下文」直达，网页版请复制 ID。</p>
 </div></div>
 <div id="mask"><div id="modal">
   <h3 id="mTitle"></h3><div id="mBody" class="mut"></div>
@@ -96,4 +113,4 @@ width:560px;max-width:92vw;max-height:70vh;overflow:auto}
   <div class="row"><button onclick="mClose(false)">取消</button>
   <button class="primary" id="mOk">确定</button></div>
 </div></div>
-<script src="/.ws/board/app.js?v=10"></script></body></html>
+<script src="/.ws/board/app.js?v=12"></script></body></html>

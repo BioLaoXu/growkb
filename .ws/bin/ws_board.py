@@ -9,8 +9,13 @@
   POST /api/accept      受理信息卡
   POST /api/ignore      忽略信息卡
   POST /api/deliver     打包 + 交付回执
+  GET  /api/health      轻量探活（零磁盘扫描，插件 ServerManager 判活用）
+  GET  /api/session/<id>   流式解析会话正本 jsonl → 对话轮次 + resume_prompt（插件用）
+  GET  /api/sessions/by-batch?batch=…  按批次号反查历史会话（含未建卡批次，专注度排序）
+  POST /api/session/bind   把 Session ID 烙进任务卡 sessions 字段（ws_meta.stamp_session）
 写操作仅调用既有 ws_* 脚本（复用全部保护），不引入第二事实源。
 """
+import collections
 import json, os, glob, re, shutil, subprocess, sys, datetime
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 
@@ -18,10 +23,10 @@ sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, '.ws/bin'))
 sys.path.insert(0, os.path.join(ROOT, '.codebuddy/hooks'))
-from ws_meta import scan, atomic_patch_meta
+from ws_meta import scan, atomic_patch_meta, stamp_session
 from check_inbox import parse_card
 
-PORT = 8792
+PORT = int(os.environ.get('WS_BOARD_PORT') or '8792')   # WS_BOARD_PORT 可起并行测试实例（如 8793）
 BIND = '127.0.0.1'   # 2026-12-09 回滚：写接口无鉴权，不得暴露局域网（BUG-04）；如需直连须先加 Token
 INBOX = os.path.join(ROOT, '.inbox')
 TRASH = os.path.join(ROOT, '.trash')
@@ -44,36 +49,45 @@ def accepted_receipts():
 def scan_tasks():
     _, tasks = scan(ROOT)
     keys = ('task_id','rel_path','project_rel','contract','batch','status',
-            'packed','updated','product','species','request','methods','sessions')
+            'packed','updated','product','species','request','methods','sessions',
+            'site')   # v2 3.1：补 site（生产目录名/样本批次），供搜索与会话批次级关联
     out = []
     accepted = accepted_receipts()
     for t in tasks:
-        d = {k: t.get(k) for k in keys}
+        # 后端兜底加固：PyYAML 会把纯数字合同号解析成 int，统一转 str 防前端 esc() 崩溃
+        d = {k: str(t.get(k)) if t.get(k) is not None else None for k in keys}
         d['request'] = (d.get('request') or '').replace('\n',' ')[:70]
         d['receipt_accepted'] = (t.get('rel_path') or '') in accepted
         out.append(d)
     return out
 
-def build_sessions(tasks):
-    """三路会话聚合（字段级合并，FIX-02）：
-    优先级 .meta.yaml 烙印 (stamped) > session_index.json (task_hit) > session_map.json (legacy_map)。
-    低优先级先入，高优先级仅以非空字段增量覆盖，绝不用空 title 覆盖已有标题；
-    保留 host 与 match_type（向后兼容 app.js 所需的 id、date、title）。"""
-    merged = {}
+RANK_ORDER = {'stamped': 3, 'task_hit': 2, 'batch_hit': 1, 'legacy_map': 0}
+NOISE_TASKS, NOISE_BATCHES, NOISE_MIN_HITS = 8, 6, 5   # v2 3.2：超级传播阈值
 
-    def _merge(tid, sid, date='', title='', host='', match_type=''):
+def build_sessions(tasks):
+    """三路会话聚合 v2（3.2）：stamped > task_hit > batch_hit > legacy_map 字段级合并；
+    记录扩散度（n_tasks/n_batches）与命中数，超级传播巡检会话标 is_noise；
+    额外做批次级关联（会话未点名 task_id 但命中任务生产批次 site）；
+    排序 = 烙印 > 非噪声 > 本任务命中数 > 涉及任务越少越专一 > 来源级别 > 日期。"""
+    merged = {}   # tid -> {sid: entry}
+
+    def _merge(tid, sid, date='', title='', host='codebuddy', match_type='legacy_map',
+               hits=0, n_tasks=0, n_batches=0):
         if not tid or not sid:
             return
-        cur = merged.setdefault(tid, {}).setdefault(
-            sid, {'id': sid, 'date': '', 'title': '', 'host': 'codebuddy', 'match_type': ''}
-        )
-        if date:
+        cur = merged.setdefault(tid, {}).setdefault(sid, {
+            'id': sid, 'date': '', 'title': '', 'host': host, 'match_type': match_type,
+            'hits': 0, 'n_tasks': 0, 'n_batches': 0})
+        cur['hits'] = max(cur['hits'], int(hits or 0))
+        cur['n_tasks'] = max(cur['n_tasks'], int(n_tasks or 0))
+        cur['n_batches'] = max(cur['n_batches'], int(n_batches or 0))
+        if date and not cur['date']:
             cur['date'] = str(date)
-        if title:
+        if title and not cur['title']:
             cur['title'] = str(title)
         if host:
             cur['host'] = str(host)
-        if match_type:
+        if RANK_ORDER.get(match_type, 0) >= RANK_ORDER.get(cur['match_type'], 0):
             cur['match_type'] = match_type
 
     # 1. 最低优：历史 session_map.json 兜底
@@ -91,19 +105,39 @@ def build_sessions(tasks):
         except Exception:
             pass
 
-    # 2. 中优先级：增量维护的 session_index.json
+    # 2. 中优先级：session_index.json（task_hit）+ 批次级关联（batch_hit）
+    site_tasks = {}   # 生产目录名/批次号 -> [task_id,...]
+    for t in tasks:
+        site = str(t.get('site') or '').strip()
+        if site:
+            site_tasks.setdefault(site, []).append(t.get('task_id'))
     try:
         import ws_session_index as wsi
         data = wsi.ensure(auto=True) or {}
         for e in (data.get('sessions') or {}).values():
             sid = e.get('id') or ''
-            for tid in (e.get('tasks') or {}):
+            n_tasks = len(e.get('tasks') or {})
+            n_batches = len(e.get('batches') or {})
+            noisy = n_tasks >= NOISE_TASKS or n_batches >= NOISE_BATCHES
+            for tid, hits in (e.get('tasks') or {}).items():
                 _merge(tid, sid, e.get('date'), e.get('title'),
-                       e.get('host') or 'codebuddy', 'task_hit')
+                       e.get('host') or 'codebuddy', 'task_hit',
+                       hits=hits, n_tasks=n_tasks, n_batches=n_batches)
+            # batch_hit：任务卡未被会话点名，但会话命中了任务的生产批次 site；
+            # 非噪声会话直接关联，噪声会话须命中 ≥ NOISE_MIN_HITS 次才关联（v2 3.2 第 3 条）
+            if sid:
+                for b, bhits in (e.get('batches') or {}).items():
+                    for tid in site_tasks.get(b, []):
+                        if tid in (e.get('tasks') or {}):
+                            continue   # 已有 task_hit，不降级覆盖
+                        if not noisy or int(bhits or 0) >= NOISE_MIN_HITS:
+                            _merge(tid, sid, e.get('date'), e.get('title'),
+                                   e.get('host') or 'codebuddy', 'batch_hit',
+                                   hits=bhits, n_tasks=n_tasks, n_batches=n_batches)
     except Exception:
         pass
 
-    # 3. 最高优：.meta.yaml 精确烙印（注意：不覆盖已有非空 title）
+    # 3. 最高优：.meta.yaml 精确烙印
     for t in tasks:
         tid = t.get('task_id') or ''
         for s in (t.get('sessions') or []):
@@ -111,10 +145,209 @@ def build_sessions(tasks):
                 _merge(tid, s.get('id'), s.get('date'), s.get('title'),
                        s.get('host') or 'codebuddy', 'stamped')
 
-    return {
-        tid: sorted(ids.values(), key=lambda s: s.get('date') or '', reverse=True)
-        for tid, ids in merged.items()
-    }
+    # 4. 收尾：噪声标记（烙印永不标噪）+ 专注度排序
+    out = {}
+    for tid, ids in merged.items():
+        lst = list(ids.values())
+        for s in lst:
+            s['is_noise'] = (s['match_type'] != 'stamped'
+                             and (s['n_tasks'] >= NOISE_TASKS or s['n_batches'] >= NOISE_BATCHES))
+        lst.sort(key=lambda s: (
+            1 if s['match_type'] == 'stamped' else 0,
+            0 if s['is_noise'] else 1,   # v2 3.2：非噪声在前（reverse=True 下 1 优先于 0）
+            s['hits'],
+            -s['n_tasks'],
+            RANK_ORDER.get(s['match_type'], 0),
+            s.get('date') or '',
+        ), reverse=True)
+        out[tid] = lst
+    return out
+
+def sessions_by_batch(keyword, limit=30):
+    """v2 3.3：按批次号/关键词反查历史会话（含未建卡批次），专注度排序。
+    匹配范围：session_index 条目的 batches 键（精确/子串）、title、sources 路径。"""
+    kw = str(keyword or '').strip()
+    if len(kw) < 2:
+        return None
+    kw_low = kw.lower()
+    try:
+        import ws_session_index as wsi
+        data = wsi.ensure(auto=True) or {}
+    except Exception:
+        data = {'sessions': {}}
+    out = []
+    for e in (data.get('sessions') or {}).values():
+        batches = e.get('batches') or {}
+        n_tasks = len(e.get('tasks') or {})
+        n_batches = len(batches)
+        exact = int(batches.get(kw) or 0)
+        sub = 0 if exact else sum(int(v or 0) for k, v in batches.items()
+                                  if kw_low in str(k).lower())
+        title_hit = kw_low in str(e.get('title') or '').lower()
+        src_hit = any(kw_low in str(x).lower()
+                      for x in (e.get('sources') or []) if isinstance(x, str))
+        if not (exact or sub or title_hit or src_hit):
+            continue
+        out.append({'id': e.get('id') or '', 'title': str(e.get('title') or ''),
+                    'date': str(e.get('date') or ''), 'host': e.get('host') or 'codebuddy',
+                    'batch_hits': exact or sub, 'n_tasks': n_tasks, 'n_batches': n_batches,
+                    'is_noise': n_tasks >= NOISE_TASKS or n_batches >= NOISE_BATCHES,
+                    'tasks': sorted((e.get('tasks') or {}).keys())[:5]})
+    out.sort(key=lambda s: (0 if s['is_noise'] else 1, s['batch_hits'],
+                            -s['n_tasks'], s.get('date') or ''), reverse=True)
+    return {'batch': kw, 'total': len(out), 'sessions': out[:limit]}
+
+# ---------- 会话正本解析（供 /api/session/<id>） ----------
+
+SID_RE = re.compile(r'^[a-zA-Z0-9_-]{8,128}$')   # ID 白名单：杜绝路径遍历
+SESSION_SCAN_CAP = 64 * 1024 * 1024   # 单会话扫描字节上限（防 OOM）
+SESSION_TURNS_CAP = 60                # 最多保留最近 60 轮有效对话
+TURN_TEXT_MAX = 1200                  # 单轮文本截断
+TOOL_ARGS_MAX = 160                   # 工具参数预览截断
+TOOL_LIST_MAX = 8                     # 单轮最多记录的工具调用数
+SCRIPT_EXT_RE = re.compile(r'/(?:[\w.\-]+/)+[\w.\-]+\.(?:R|py|sh|md)')   # 带目录段的脚本/文档绝对路径
+
+def find_session_file(sid):
+    """按 ID 定位会话正本 jsonl：先查 session_index.json，未命中再扫 ~/.codebuddy/projects/*/。
+    sid 已过 SID_RE 白名单（不含 / 与 ..），无路径遍历风险。返回 (文件路径, 索引条目)。"""
+    entry = None
+    try:
+        import ws_session_index as wsi
+        entry = (wsi.ensure(auto=True) or {}).get('sessions', {}).get(sid)
+        if entry and entry.get('file') and os.path.isfile(entry['file']):
+            return entry['file'], entry
+    except Exception:
+        pass
+    hits = glob.glob(os.path.join(os.path.expanduser('~'),
+                                  '.codebuddy', 'projects', '*', sid + '.jsonl'))
+    return (hits[0], None) if hits else (None, None)
+
+def _fmt_ts(ms):
+    try:
+        return datetime.datetime.fromtimestamp(int(ms) / 1000).strftime('%Y-%m-%d %H:%M')
+    except Exception:
+        return ''
+
+def parse_session_jsonl(sid):
+    """流式解析会话正本（B 层 typed 行），输出对话轮次与 resume_prompt。
+
+    防御性约定：未知事件类型安全跳过；单行解析失败静默计数；扫描超 64MB 截断；
+    只保留最近 60 轮 message（user/assistant）；工具参数与超长文本均截断预览。
+    真实事件结构（2026-12-09 抽样 13MB 正本确认）：
+      type=ai-title      → aiTitle 字段
+      type=message       → 顶层 role(user/assistant) + content[{type: input_text|output_text, text}]
+      type=function_call → name + arguments(JSON 字符串)
+    返回 session dict 或 None（未找到）。"""
+    fp, entry = find_session_file(sid)
+    if not fp:
+        return None
+    turns = collections.deque(maxlen=SESSION_TURNS_CAP)
+    pending_tools = []          # 已发生但尚未归属到 assistant 轮的工具调用
+    title, cwd = '', ''
+    total_turns, bytes_scanned, over_cap = 0, 0, False
+    first_ts = last_ts = ''
+    script_files = set()
+
+    def flush_tools(turn):
+        if pending_tools and turn.get('role') == 'assistant' and len(turn.get('tools', [])) < TOOL_LIST_MAX:
+            turn.setdefault('tools', []).extend(pending_tools[:TOOL_LIST_MAX - len(turn['tools'])])
+            del pending_tools[:]
+
+    with open(fp, 'rb') as fh:
+        for raw in fh:
+            bytes_scanned += len(raw)
+            if bytes_scanned > SESSION_SCAN_CAP:
+                over_cap = True
+                break
+            if not raw.strip():
+                continue
+            try:
+                ev = json.loads(raw)
+            except Exception:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            t = ev.get('type') or ''
+            ts = _fmt_ts(ev.get('timestamp'))
+            if ts:
+                first_ts = first_ts or ts
+                last_ts = ts
+            if not cwd and ev.get('cwd'):
+                cwd = str(ev['cwd'])
+            if t == 'ai-title' and not title:
+                title = str(ev.get('aiTitle') or '')
+            elif t == 'message':
+                role = ev.get('role') or ''
+                if role not in ('user', 'assistant'):
+                    continue
+                texts = []
+                c = ev.get('content')
+                if isinstance(c, list):
+                    for it in c:
+                        if isinstance(it, dict) and it.get('type') in ('input_text', 'output_text', 'text'):
+                            txt = str(it.get('text') or '').strip()
+                            if role == 'user':
+                                # 剥离系统注入噪声（system-reminder 块 + user_query 包裹标签），
+                                # 避免规则上下文污染 resume_prompt 的"原需求"
+                                txt = re.sub(r'<system-reminder[\s\S]*?</system-reminder>', '', txt)
+                                txt = txt.replace('<user_query>', '').replace('</user_query>', '').strip()
+                            if txt:
+                                texts.append(txt)
+                if not texts:
+                    continue
+                total_turns += 1
+                turn = {'role': role, 'ts': ts, 'text': '\n'.join(texts)[:TURN_TEXT_MAX]}
+                if role == 'assistant':
+                    turn['tools'] = []
+                turns.append(turn)
+                if role == 'assistant':
+                    flush_tools(turn)
+                else:
+                    flush_tools(turns[-2]) if len(turns) >= 2 and turns[-2]['role'] == 'assistant' else None
+            elif t == 'function_call':
+                name = str(ev.get('name') or '?')
+                args = str(ev.get('arguments') or '')
+                for m2 in SCRIPT_EXT_RE.findall(args):
+                    if m2.count('/') >= 2:          # 去掉截断产生的无目录段伪路径
+                        script_files.add(m2)
+                preview = ('%s: %s' % (name, args[:TOOL_ARGS_MAX])) if args else name
+                pending_tools.append(preview)
+                del pending_tools[TOOL_LIST_MAX:]   # 缓冲上限防失控
+            # function_call_result / reasoning / session-meta / file-history-snapshot
+            # / context-usage / acp-terminal-state 等噪声事件：不消费（防御性跳过）
+
+    # 收尾：悬空工具调用挂到最后一轮 assistant
+    if pending_tools and turns and turns[-1]['role'] == 'assistant':
+        flush_tools(turns[-1])
+
+    drops = total_turns - len(turns)
+    hit_batches = sorted((entry.get('batches') or {}).keys()) if entry else []
+    hit_tasks = sorted((entry.get('tasks') or {}).keys()) if entry else []
+    turns_list = list(turns)
+    first_user = next((x for x in turns_list if x['role'] == 'user'), None)
+    lines = ['【续接历史会话 %s】' % sid,
+             '会话标题：%s' % (title or '(无标题)'),
+             '日期：%s' % (first_ts or '(未知)')]
+    if hit_batches:
+        lines.append('命中批次：%s' % ', '.join(hit_batches[:5]))
+    if hit_tasks:
+        lines.append('命中任务卡：%s' % ', '.join(hit_tasks[:5]))
+    if first_user:
+        lines.append('原需求（%s轮会话的首轮提问节选）：%s'
+                     % (total_turns, first_user['text'][:800]))
+    if script_files:
+        lines.append('涉及脚本/文档：' + '\n  '.join(sorted(script_files)[:10]))
+    lines.append('最后 3 轮问答：')
+    for x in turns_list[-3:]:
+        lines.append('[%s] %s：%s' % (x['ts'], x['role'], x['text'][:400]))
+    lines.append('请基于上述上下文继续进行以下新需求：')
+    return {'id': sid, 'host': 'codebuddy', 'title': title or '(无标题)',
+            'cwd': cwd, 'date': first_ts, 'file': fp,
+            'total_turns': total_turns, 'truncated': bool(over_cap or drops > 0),
+            'turns_dropped': drops, 'batches': hit_batches, 'tasks': hit_tasks,
+            'scripts': sorted(script_files)[:20],
+            'turns': turns_list, 'resume_prompt': '\n'.join(lines)}
+
 
 def link_card_attachments(atts, tp):
     """BUG-07：按 HANDOFF 附件投递协议，把 attachments 软链进任务目录（input.<原名>）。
@@ -246,13 +479,30 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split('?')[0]
+        if path == '/api/health':
+            # SB-02：轻量探活（零磁盘扫描/零子进程），插件 ServerManager 用它替代 /api/state 判活
+            return self._json({'ok': True, 'port': PORT, 'pid': os.getpid(),
+                               'time': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')})
         if path == '/api/state':
             tasks = scan_tasks(); cards, auto_archived = list_cards()
             ov = overview(tasks, cards); ov['auto_archived'] = auto_archived
             sessions = build_sessions(tasks)
-            return self._json({'tasks':tasks,'cards':cards,'trash':self.trash_list(),
+            return self._json({'root': ROOT,  # UI 批次：前端拼任务绝对路径（点击复制）
+                               'tasks':tasks,'cards':cards,'trash':self.trash_list(),
                                'overview':ov, 'sessions':sessions,
                                'server_time':datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')})
+        if path == '/api/sessions/by-batch':
+            # v2 3.3：未建卡批次直查（query: ?batch=SP20260810013）
+            from urllib.parse import urlparse, parse_qs
+            qs = parse_qs(urlparse(self.path).query)
+            r = sessions_by_batch((qs.get('batch') or [''])[0])
+            if r is None:
+                return self._json({'ok': False, 'error': {
+                    'message': 'batch 参数缺失或过短（至少 2 个字符）', 'retriable': False,
+                    'next_steps': ['输入完整批次号，如 SP20260810013']}}, 400)
+            return self._json({'ok': True, **r})
+        if path.startswith('/api/session/'):
+            return self.api_session_detail(path[len('/api/session/'):])
         if path == '/api/help':
             hp = os.path.join(ROOT, '.ws/board/help.md')
             if os.path.isfile(hp):
@@ -271,7 +521,8 @@ class Handler(SimpleHTTPRequestHandler):
                  '/api/delete':self.api_delete,'/api/accept':self.api_accept,
                  '/api/ignore':self.api_ignore,'/api/deliver':self.api_deliver,'/api/receipt':self.api_receipt,
                  '/api/trash/restore':self.api_trash_restore,
-                 '/api/trash/purge':self.api_trash_purge}
+                 '/api/trash/purge':self.api_trash_purge,
+                 '/api/session/bind':self.api_session_bind}
         fn = table.get(path)
         if not fn: return self._json({'ok':False,'error':'未知接口 '+path},404)
         try:
@@ -306,6 +557,48 @@ class Handler(SimpleHTTPRequestHandler):
 
     EDITABLE = ('status','request','notes','species','sample_batch')
     STATUS = ('planned','wip','blocked','done','delivered')
+
+    def api_session_detail(self, sid):
+        """GET /api/session/<id>：流式解析旧会话 → 对话轮次 + resume_prompt。
+        统一错误结构 {ok,error:{message,retriable,next_steps}}；越界/非法 ID 400，未找到 404。"""
+        sid = str(sid or '').strip().strip('/')
+        if not SID_RE.match(sid):
+            return self._json({'ok': False, 'error': {
+                'message': '非法会话 ID（只允许字母数字-_，8-128 位）：' + sid[:64],
+                'retriable': False,
+                'next_steps': ['检查 Session ID 是否完整', '从看板会话列表复制完整 ID']}}, 400)
+        try:
+            sess = parse_session_jsonl(sid)
+        except Exception as e:
+            return self._json({'ok': False, 'error': {
+                'message': '会话解析失败：%s' % e, 'retriable': False,
+                'next_steps': ['查看 /tmp/ws_board.log']}}, 500)
+        if sess is None:
+            return self._json({'ok': False, 'error': {
+                'message': '未找到会话正本：' + sid, 'retriable': False,
+                'next_steps': ['确认会话产生于本服务器（~/.codebuddy/projects/）',
+                               'python3 .ws/bin/ws_session_index.py --rescan 重建索引后重试']}}, 404)
+        return self._json({'ok': True, 'session': sess})
+
+    def api_session_bind(self, b):
+        """POST /api/session/bind：把 Session ID 烙进任务卡 sessions 字段（手工补录/纠偏）。
+        写操作统一走 ws_meta.stamp_session（flock+rev+原子落盘），不引入第二事实源。"""
+        sid = str(b.get('session_id') or '').strip()
+        if not SID_RE.match(sid):
+            return {'ok': False, 'error': '非法会话 ID：' + sid[:64]}
+        tp = self._resolve_task_dir(b.get('task'))
+        if not tp:
+            return {'ok': False, 'error': '任务不存在或路径越界：' + str(b.get('task'))}
+        date = b.get('date') or None
+        if date and not re.match(r'^\d{4}-\d{2}-\d{2}$', str(date)):
+            date = None
+        r = stamp_session(os.path.join(ROOT, tp), sid=sid, date=date)
+        if not r.get('ok'):
+            return {'ok': False, 'error': r.get('error') or r.get('reason') or '烙印失败'}
+        return {'ok': True,
+                'note': '会话已烙进任务卡' + ('（已存在，跳过）' if r.get('skipped') else ''),
+                'task': tp, 'sessions': r.get('sessions') or []}
+
 
     def _resolve_task_dir(self, tp):
         """BUG-06：写接口任务目录统一解析——realpath 归一化 +

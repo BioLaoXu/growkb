@@ -194,6 +194,14 @@ def ensure(rescan=False, auto=True):
     data = load_index()
     if not auto:
         return data
+    # SB-08 防呆：宿主机目录不可见（沙箱/临时容器未挂载 ~/.codebuddy/projects）时，
+    # glob 必为空会把"全部会话"误判为消失而清空已有索引——此时直接返回现有索引。
+    if not os.path.isdir(os.path.join(HOME, '.codebuddy', 'projects')):
+        if data.get('sessions'):
+            print('[session_index] 警告：~/.codebuddy/projects 不可见，'
+                  '跳过变化检测并保留现有索引（%d 条）' % len(data['sessions']),
+                  file=sys.stderr)
+            return data
     changed, gone = stale_ids(data.get('sessions', {}))
     if not changed and not gone:
         return data
