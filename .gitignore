@@ -28,6 +28,7 @@ hs_err_pid*.log
 attachments/
 .vscode/
 .codebuddy/settings.json
+.codebuddy/agents.model_state.json
 *.doc
 *.docx
 
