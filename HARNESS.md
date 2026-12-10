@@ -1,5 +1,15 @@
 # NGS 分析智能体工作空间：Harness 工程设计白皮书（专家评审稿）
 
+> **版本状态：v3.6（2026-12-10，Harness 工程层架构升级落地）**。增量（蓝图与验收门禁
+> G-01~G-14 见 `docs/harness-v3-architecture-upgrade-20261210.md`）：
+> 规则瘦身 ≤70 行 + 双轨定调消冲突；Hook 闭环（SessionStart 契约注入 + PreCompact 快照 +
+> UserPromptSubmit 压缩后单次重注入 + PostToolUse 熔断守卫 + 第三道 PreToolUse 守卫补小写
+> 元数据直写盲区 / 契约自批 / 封印与建卡硬护栏）；L0/L1/L2 三档任务分级 + contract.yaml
+> 契约隔离（ws_gate.py approve 用户拍板凭据）；ws_gate.py 八项统一收尾门禁与 seal 硬耦合
+> （禁裸 grade 绕过、scripts 指纹防审后偷改）；ws_manifest.py 复现清单；可配置异构多智能体
+> （agents.config.yaml 单一配置中心 + 五角色）；脚本三层分层治理（.ws/TOOLS.md）；
+> 任务机器控制文件收敛 `<task>/.ws_state/`。
+
 > **版本状态：v2.4.0（2026-11-01，专家架构合并）**。自首版评审稿后的增量：
 > P0 十二项已落地（方案库 SKILL 范式 / 受理环境预核验 / 报告证据键协议 / 评分协议 / MEMEX schema+种子经验 / plan.md 断点续跑 / 工具目录表）；
 > P1 六项已落地（**MEMEX 冲突层工具 ws_memory.py**：四操作+双层去重 / **胶囊基准 ws_bench.py**：pack+三梯度评分 / 事件与错误契约 / POST 禁缓存 / 防记忆污染纪律）。

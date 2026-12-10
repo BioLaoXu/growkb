@@ -148,9 +148,13 @@ planned ──▶ wip ──▶ done ──▶ delivered
 ```
 1. 建项目  ws_new_project.sh -b demo_batch_mouse -p cut_tag -s demo_batch_mouse   # -y 缺省当年
 2. 建任务  ws_new_task.sh -P <项目> -t peak-anno -r "客户需求"     ← 自动分配批次 b01
-3. 开工    scripts/ 写脚本，软链输入（input.*），results/ 出结果
+2b.契约   起草 contract.yaml（模板 .ws/templates/contract.yaml.tmpl）+ plan.md，
+          用户终端执行 ws_gate.py approve --task-dir <任务> 批准后才能写代码   ← v3.6
+3. 开工    scripts/ 写脚本，软链输入（input.*），results/ 出结果（长输出卸载 results/logs/）
 4. 收尾    补 methods / scripts / output，写 report.md（报告源稿），置 status: done
 4b.报告   ws_report.sh -T <任务>     → results/report.html（随包交付给客户）
+4c.门禁   ws_manifest.py capture → ws_gate.py --skip-review → （L2 冷审+record-review）
+          → ws_gate.py 终检 → ws_meta.py seal                                    ← v3.6 单链
 5. 刷新    ws_index.sh               → .index.md（全局索引）
 6. 回执    ws_receipt.sh -T <任务> -s done    → .outbox/（pwb 拉取更新状态）
 7. 打包    ws_pack.sh -T <任务>      → 任务目录/<合同>_<任务>_<日期>.tar.gz（就地；批次包在项目目录）
@@ -187,6 +191,12 @@ planned ──▶ wip ──▶ done ──▶ delivered
 | `ws_deliver.sh` | 同步到生产目录（**默认预演**） | `-T <任务>` 预演，加 `-y` 才写入 |
 | `ws_check.sh` | 体检：关联/元数据/未纳入项目/空间 | 无参数 |
 | `ws_backup.sh` | 备份不可替代的元数据（见「九·容灾」） | 无参数；`-k 30` 保 30 份 |
+| `ws_gate.py` | **v3.6 统一门禁**：八项检查/契约批准凭据/冷审落盘 | `--task-dir <任务> [--skip-review]`；`approve`（用户终端执行）；`record-review` |
+| `ws_manifest.py` | **v3.6 复现清单** capture/diff | `capture --task-dir`；`diff A B` |
+| `ws_agents_sync.py` | **v3.6 多智能体配置同步**（agents.config.yaml → agents/*.md） | `--scope project\|user`；`--check` |
+
+> v3.6 起工具按三层分层治理（核心现役/封存内核/挂起原型），完整速查卡见 `.ws/TOOLS.md`；
+> 任务根机器控制文件统一收敛到 `<task>/.ws_state/`（门禁回执/批准凭据/冷审裁决/环境核验）。
 | `ws_disco_distill.py` | DisCo 四段式蒸馏：已交付任务 → 三层技能包（SKILL/plan_skeleton/references/scripts） | `distill-task ...`、`route --product X --request "..."` |
 | `ws_embodied_plan.py` | 零发散计划编译器：前置口径拦截 + plan.md 结构锁（`.plan_lock.json`） | `compile-plan`、`verify-plan-lock`、`record-trial` |
 | `ws_rrsi.py` | 自进化调度：L0 编辑预算/防泄漏/L2 成本锁/L1 剪枝 + `validate-tree` 出场铁律 | `plan-round`、`select-candidate`、`validate-tree` |
