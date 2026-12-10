@@ -32,14 +32,38 @@ DOMAINS = {
     "enrich_go", "enrich_kegg", "gsea",
     "motif_homer", "footprint_tobias", "grn_net",
     "contam_check", "report_html", "protocol_eval",
+    # v3.6 扩充（N-05）：smallRNA / 可视化 / 通用统计域 / 多组学产品线
+    "smallrna", "mirna", "cfrna", "rfam", "seqlen", "complexity", "replicate",
+    "igv", "pca", "cor", "volcano", "heatmap", "venn",
+    "tpm", "count", "timeseries", "blast", "hcc", "ppi",
+    "chip", "cuttag", "atac", "rna", "m6a",
 }
+# 外部扩展词表（可选）：.ws/naming_domains.yaml 一行一词或 YAML 列表
+try:
+    from pathlib import Path as _P
+    _ext = _P(__file__).resolve().parent.parent / "naming_domains.yaml"
+    if _ext.is_file():
+        try:
+            import yaml as _yaml
+            _extra = _yaml.safe_load(_ext.read_text(encoding="utf-8")) or []
+            if isinstance(_extra, list):
+                DOMAINS |= {str(x).strip().lower() for x in _extra if str(x).strip()}
+            else:
+                for _ln in _ext.read_text(encoding="utf-8").splitlines():
+                    _w = _ln.strip().lower()
+                    if _w and not _w.startswith("#"):
+                        DOMAINS.add(_w)
+        except Exception:
+            pass
+except Exception:
+    pass
 TIERS = {"total", "sig", "summary", "matrix", "stats", "counts"}
 EXPLICIT_LABELS = {"foo", "bar", "baz", "qux"}
 
 SCRIPT_RE = re.compile(
     r"^(?:run_all\.sh|\d{2}_[a-z][a-z0-9]*(?:_[a-z0-9]+)+\.(?:sh|R|r|py))$")
 TABLE_RE = re.compile(
-    r"^[a-z][a-z0-9_]*(?:\.[A-Za-z0-9_]+){1,4}\.txt$")
+    r"^[a-z][a-z0-9_]*(?:\.[A-Za-z0-9_]+){1,4}\.(?:txt|tsv|csv)$")
 FIGURE_RE = re.compile(
     r"^[a-z][a-z0-9_]*(?:[._][A-Za-z0-9_]+){0,4}\.(?:png|pdf|svg)$")
 DIR_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[A-Za-z0-9_]+)*$")
@@ -117,6 +141,16 @@ def lint_task_naming(task_dir: Path) -> Dict[str, Any]:
     errors: List[Dict[str, str]] = []
     warnings: List[Dict[str, str]] = []
     checked = 0
+    # v3.6（N-05）：deliver_pdf 契约声明控制 PDF/PNG 配对告警
+    deliver_pdf = False
+    try:
+        import yaml as _yaml
+        _cpath = task_dir / "contract.yaml"
+        if _cpath.is_file():
+            _c = _yaml.safe_load(_cpath.read_text(encoding="utf-8")) or {}
+            deliver_pdf = bool(isinstance(_c, dict) and _c.get("deliver_pdf"))
+    except Exception:
+        deliver_pdf = False
 
     scripts_dir = task_dir / "scripts"
     if scripts_dir.is_dir():
@@ -125,6 +159,9 @@ def lint_task_naming(task_dir: Path) -> Dict[str, Any]:
             rel = f.relative_to(task_dir).as_posix()
             checked += 1
             if f.name == "run_all.sh":
+                continue
+            # v3.6（N-04）：R 环境单源基础设施脚本白名单（与 ws_script_lint 的 env.R 豁免对齐）
+            if f.name.lower() in ("env.r", "common.r"):
                 continue
             check_semantics(rel, f.stem, errors, warnings, is_script=True,
                             domain_hint=f.parent.name)
@@ -156,7 +193,7 @@ def lint_task_naming(task_dir: Path) -> Dict[str, Any]:
                 check_semantics(rel, stem, errors, warnings, domain_hint=f.parent.name)
                 if not TABLE_RE.match(f.name):
                     add_error(errors, rel, "TABLE_NAME_FORMAT",
-                              "Must be '<domain>[.<scope>][.<method>].<tier or artifact>.txt'; "
+                              "Must be '<domain>[.<scope>][.<method>].<tier or artifact>.{txt,tsv,csv}'; "
                               f"recommended tiers: {sorted(TIERS)}.")
             elif ext in {".png", ".pdf", ".svg"}:
                 checked += 1
@@ -169,12 +206,13 @@ def lint_task_naming(task_dir: Path) -> Dict[str, Any]:
 
     for parent, stems in pair_groups.items():
         for stem, exts in stems.items():
-            if ".png" in exts and ".pdf" not in exts:
+            # v3.6（N-05）：向量 PDF 配对告警降噪——仅当 contract.yaml 声明 deliver_pdf: true 才报 WARN
+            if ".png" in exts and ".pdf" not in exts and deliver_pdf:
                 add_warning(warnings, f"{parent}/{stem}.png", "MISSING_VECTOR_PDF",
-                            "Delivery figure should pair PNG with vector PDF.")
-            if ".pdf" in exts and ".png" not in exts:
+                            "Delivery figure should pair PNG with vector PDF (deliver_pdf=true).")
+            if ".pdf" in exts and ".png" not in exts and deliver_pdf:
                 add_warning(warnings, f"{parent}/{stem}.pdf", "MISSING_RASTER_PNG",
-                            "Delivery figure should pair PDF with PNG preview.")
+                            "Delivery figure should pair PDF with PNG preview (deliver_pdf=true).")
 
     kb_code = task_dir / ".kb" / "code"
     if kb_code.is_dir():

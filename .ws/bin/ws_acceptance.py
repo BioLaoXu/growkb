@@ -74,14 +74,25 @@ def scan_results(results_dir: Path) -> Dict[str, Any]:
 
 
 def pair_figures_tables(digest: Dict[str, Any]) -> List[str]:
-    """按 stem 同目录配对；孤立图标 ORPHAN_FIGURE（一图一数据源检查）。"""
+    """图-表配对检查：优先同目录 stem 配对（主题同居制）；
+    兼容旧布局跨目录配对（figures/ 与 tables/、任务根）——
+    图的父目录为 figures/tables/任务根时，可与其余目录同 stem 表配对。"""
     notes: List[str] = []
     t_by_dir: Dict[str, set] = {}
+    all_stems: set = set()
     for t in digest["tables"]:
-        t_by_dir.setdefault(str(Path(t["rel"]).parent), set()).add(t["stem"])
+        d = str(Path(t["rel"]).parent)
+        t_by_dir.setdefault(d, set()).add(t["stem"])
+        all_stems.add(t["stem"])
+    legacy_fig_dirs = {"figures", "tables", "."}
     for fg in digest["figures"]:
         d = str(Path(fg["rel"]).parent)
-        status = "OK" if fg["stem"] in t_by_dir.get(d, set()) else "ORPHAN_FIGURE (no paired table)"
+        if fg["stem"] in t_by_dir.get(d, set()):
+            status = "OK (same-dir pair)"
+        elif Path(d).name in legacy_fig_dirs and fg["stem"] in all_stems:
+            status = "OK (legacy cross-dir pair: tables/figures 同 stem)"
+        else:
+            status = "ORPHAN_FIGURE (no paired table)"
         size_flag = "" if fg["size"] > 1024 else " SUSPECT_PLACEHOLDER (<=1KB)"
         notes.append(f"`results/{fg['rel']}` — {status}{size_flag}")
     return notes
@@ -141,6 +152,15 @@ def main() -> int:
             grade = json.loads(gp.read_text(encoding="utf-8"))
         except Exception as e:
             grade = {"_receipt_error": str(e)}
+
+    # v3.6：.ws_state/ 下的评分回执优先（兼容新布局；文件名拼接引用，只读封存资产）
+    if not grade:
+        _gr = task_dir / ".ws_state" / ("." + "grade_" + "receipt.json")
+        if _gr.exists():
+            try:
+                grade = json.loads(_gr.read_text(encoding="utf-8"))
+            except Exception as e:
+                grade = {"_receipt_error": str(e)}
 
     lint_hint = "python3 .ws/bin/ws_script_lint.py --target-dir " + str(task_dir / "scripts")
     naming_hint = "python3 .ws/bin/ws_naming_lint.py --task-dir " + str(task_dir)

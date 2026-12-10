@@ -101,8 +101,12 @@ trap cleanup EXIT
 
 for t in "${tasks[@]}"; do
   # 排除已有的包：否则重打一次会把上次的包再压进去，越打越大（自我嵌套）
+  # v3.6（N-01）：排除全部内部控制文件——隐藏文件、.ws_state/、plan/contract、
+  # 冷审裁决、results/logs/ 与 run_manifest；客户包只含分析产物
   (cd "$WS_ROOT" && find "${t#$WS_ROOT/}" -type f \
-      ! -name '.meta.yaml' ! -name 'report.md' ! -name 'ACCEPTANCE.md' \
+      ! -name '.*' ! -name 'plan.md' ! -name 'report.md' ! -name 'ACCEPTANCE.md' \
+      ! -name 'contract.yaml' ! -name 'REVIEW_VERDICT.json' ! -name 'run_manifest.json' \
+      ! -path '*/.ws_state/*' ! -path '*/results/logs/*' \
       ! -name '*.tar.gz' ! -name '*.zip' -print0) >> "$list"
 done
 nfile=$(tr -cd '\0' < "$list" | wc -c)
@@ -124,7 +128,10 @@ else
   for t in "${tasks[@]}"; do
     dest="$tmpdir/$(basename "$t")"
     mkdir -p "$dest"
-    (cd "$t" && find . -type f ! -name '.meta.yaml' ! -name 'report.md' ! -name 'ACCEPTANCE.md' \
+    (cd "$t" && find . -type f \
+        ! -name '.*' ! -name 'plan.md' ! -name 'report.md' ! -name 'ACCEPTANCE.md' \
+        ! -name 'contract.yaml' ! -name 'REVIEW_VERDICT.json' ! -name 'run_manifest.json' \
+        ! -path './.ws_state/*' ! -path './results/logs/*' \
         ! -name '*.tar.gz' ! -name '*.zip' \
         -exec cp -p --parents {} "$dest/" \;)
   done
@@ -134,23 +141,11 @@ fi
 size="$(du -h "$out" | cut -f1)"
 md5="$(md5sum "$out" | cut -d' ' -f1)"
 
-# ---------- 回填 .meta.yaml ----------
+# ---------- 回填 .meta.yaml（v3.6：走 ws_meta.py set-deliverable 嵌套键原子写入） ----------
 for t in "${tasks[@]}"; do
-  m="$t/.meta.yaml"
-  [[ -f "$m" ]] || continue
-  python3 - "$m" "$rel_out" <<'PY'
-import re, sys
-path, out = sys.argv[1], sys.argv[2]
-text = open(path, encoding='utf-8').read()
-if re.search(r'^\s*packed:', text, re.M):
-    text = re.sub(r'^(\s*)packed:.*$', r'\1packed: %s' % out, text, count=1, flags=re.M)
-elif re.search(r'^deliverable:', text, re.M):
-    text = re.sub(r'^(\s*)synced_to:', r'  synced_to: null', text, count=0, flags=re.M)
-    text = text.rstrip('\n') + '\n  packed: %s\n' % out
-else:
-    text += '\ndeliverable:\n  packed: %s\n' % out
-open(path, 'w', encoding='utf-8').write(text)
-PY
+  [[ -f "$t/.meta.yaml" ]] || continue
+  python3 "$WS_ROOT/.ws/bin/ws_meta.py" set-deliverable "$t" --packed "$rel_out" >/dev/null \
+    || warn "deliverable.packed 回填失败：$t"
 done
 
 cat <<EOF

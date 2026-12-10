@@ -50,7 +50,10 @@ def lint_single_file(fp: Path, run_help: bool) -> List[Dict[str, Any]]:
         if PY_EMIT_SCRIPT_RE.search(txt):
             issues.append({"file": name, "rule": "POLYGLOT_PY_EMITS_SCRIPT", "severity": "ERROR",
                            "msg": "Python script writes .R/.sh file. Split into standalone scripts (七B)."})
-        r_isms = len(R_ISM_RE.findall(txt))
+        # v3.6（N-06）：R 嵌入检测前先剔除 Python `#` 注释行，防注释里提及 R 语法误报
+        code_only = "\n".join(
+            ln for ln in txt.splitlines() if not ln.lstrip().startswith("#"))
+        r_isms = len(R_ISM_RE.findall(code_only))
         if r_isms >= 2:
             issues.append({"file": name, "rule": "POLYGLOT_PY_R_EMBEDDED", "severity": "ERROR",
                            "msg": f"{r_isms} R constructs inside .py. Split R logic into scripts/0X_*.R."})

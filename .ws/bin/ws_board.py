@@ -781,7 +781,10 @@ class Handler(SimpleHTTPRequestHandler):
                         env['sample_txt_sha256_head64'] = _h.sha256(fh.read(65536)).hexdigest()[:64]
             import datetime as _dt
             env['checked_at'] = _dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            with open(os.path.join(ROOT, tp, '.env_check.yaml'), 'w', encoding='utf-8') as fh:
+            # v3.6（N-02）：环境核验写入 .ws_state/（隐藏状态子目录），保持任务根整洁
+            _st = os.path.join(ROOT, tp, '.ws_state')
+            os.makedirs(_st, exist_ok=True)
+            with open(os.path.join(_st, '.env_check.yaml'), 'w', encoding='utf-8') as fh:
                 fh.write('# 环境预核验（受理时生成；开工提示词引用）\n')
                 for k, v in env.items():
                     fh.write('%s: %s\n' % (k, v))

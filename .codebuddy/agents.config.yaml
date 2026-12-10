@@ -1,0 +1,48 @@
+# Harness v3.6 多智能体单一配置中心（示例模板；生效副本 = agents.config.yaml）
+# 换账号/换模型：只改本文件 → 跑 python3 .ws/bin/ws_agents_sync.py 重渲染，绝不手改 .md
+schema_version: 1
+defaults:
+  max_review_rounds: 3                # 打回上限（复用 REVIEW.md 断路器）
+  auto_escalate_after_failures: 3     # 连续报错 >=3 次自动升档兜底模型
+  auto_escalate_on_review_round: 2    # 第1轮审稿未改通，第2轮自动升档接管
+  max_parallel_executors: 2           # 受用户全局红线（并发子代理 <=2）约束取上限 2
+  reviewer_required_for: [bioinfo_exploratory]
+  reviewer_optional_for: [bioinfo_locked, engineering]
+
+roles:
+  bio-scout:                          # 可选侦察员（enabled: false 即同步移出 agents/）
+    enabled: true
+    model: "lite"                     # 极速低积分别名（可覆盖为实机可用具体 model ID）
+    mode: agentic
+    permissionMode: plan              # 5.0 规范：plan 模式保证只读探查
+    tools: [Read, Grep, Glob]
+    disable-model-invocation: true    # 仅允许由主控/规划点名委派
+    description: 只读探查生产目录、表头与 .kb 先例，回传 <=40 行结构化简报
+  bio-planner:
+    enabled: true
+    model: "reasoning"                # 强推理别名（可覆盖为具体强模型 ID）
+    mode: agentic
+    tools: [Read, Grep, Glob, Write]  # 仅写 contract.yaml / plan.md
+    disable-model-invocation: false   # 允许用户与自动选择呼出
+    description: 依据侦察简报制定 contract.yaml 与 plan.md，不亲自写长分析代码
+  bio-executor:
+    enabled: true
+    model: "lite"                     # 低积分编码别名（默认主力）
+    mode: agentic
+    tools: [Read, Grep, Glob, Write, Edit, Bash]
+    disable-model-invocation: true
+    description: 在独立干净上下文中严格按已批准的 contract.yaml 执行脚本、绘图与报告初稿
+  bio-executor-pro:                   # 兜底升档强模型执行员
+    enabled: true
+    model: "reasoning"                # 强编码/强推理别名（可覆盖为旗舰模型 ID）
+    mode: agentic
+    tools: [Read, Grep, Glob, Write, Edit, Bash]
+    disable-model-invocation: true
+    description: 兜底升档执行员：触发熔断、审稿返工未通过或高难任务时接管攻坚
+  bio-reviewer:
+    enabled: true
+    model: "reasoning"                # 强推理/多模态别名（看图+冷审）
+    mode: agentic
+    tools: [Read, Grep, Glob, ViewImage]   # 纯只读+看图，物理禁止 Write/Edit/Bash
+    disable-model-invocation: true
+    description: 独立冷审脚本、run_manifest、图表与 report.md，仅输出结构化裁决 JSON
