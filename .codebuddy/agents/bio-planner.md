@@ -2,7 +2,7 @@
 name: bio-planner
 description: 依据侦察简报制定 contract.yaml 与 plan.md，不亲自写长分析代码
 mode: agentic
-model: reasoning
+model: glm-5.3
 tools:
   - Read
   - Grep

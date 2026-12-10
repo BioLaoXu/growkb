@@ -2,7 +2,7 @@
 name: bio-scout
 description: 只读探查生产目录、表头与 .kb 先例，回传 <=40 行结构化简报
 mode: agentic
-model: lite
+model: hy4flash-free
 tools:
   - Read
   - Grep

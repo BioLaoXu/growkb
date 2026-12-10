@@ -2,7 +2,7 @@
 name: bio-reviewer
 description: 独立冷审脚本、run_manifest、图表与 report.md，仅输出结构化裁决 JSON
 mode: agentic
-model: reasoning
+model: glm-5.3
 tools:
   - Read
   - Grep

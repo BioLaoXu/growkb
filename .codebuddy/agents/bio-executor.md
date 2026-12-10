@@ -2,7 +2,7 @@
 name: bio-executor
 description: 在独立干净上下文中严格按已批准的 contract.yaml 执行脚本、绘图与报告初稿
 mode: agentic
-model: lite
+model: hy4flash-free
 tools:
   - Read
   - Grep
