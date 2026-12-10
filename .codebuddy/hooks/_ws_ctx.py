@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""_ws_ctx.py — Hook 共享辅助模块：定位活跃 wip 任务并生成契约摘要。
+
+被 session_context.py / precompact_snapshot.py / prompt_guard.py 引用。
+fail-open 原则：任何异常都不向宿主抛出，取不到摘要时调用方正常降级。
+"""
+import glob
+import json
+import os
+import re
+
+
+def project_root():
+    return os.environ.get('CODEBUDDY_PROJECT_DIR') or os.getcwd()
+
+
+def _meta_status(mp):
+    try:
+        m = re.search(r'^status:\s*(\S+)', open(mp, encoding='utf-8').read(), re.M)
+        return m.group(1) if m else ''
+    except Exception:
+        return ''
+
+
+def find_active_task(root=None):
+    """返回 (最近修改的 wip 任务目录 or None, wip 任务总数)。多 wip 时取 .meta.yaml mtime 最新。"""
+    root = root or project_root()
+    pats = [os.path.join(root, 'projects', '*', '*', '*', '.meta.yaml'),
+            os.path.join(root, 'scratch', '*', '*', '.meta.yaml')]
+    cands = []
+    for pat in pats:
+        for mp in glob.glob(pat):
+            if _meta_status(mp) == 'wip':
+                try:
+                    cands.append((os.path.getmtime(mp), os.path.dirname(mp)))
+                except OSError:
+                    pass
+    if not cands:
+        return None, 0
+    cands.sort(reverse=True)
+    return cands[0][1], len(cands)
+
+
+def _load_contract(task_dir):
+    path = os.path.join(task_dir, 'contract.yaml')
+    if not os.path.isfile(path):
+        return None
+    try:
+        import yaml
+        data = yaml.safe_load(open(path, encoding='utf-8')) or {}
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def contract_summary_lines(task_dir, max_lines=30):
+    """生成活跃契约摘要行（≤ max_lines）。失败时返回已累积的行（fail-open）。"""
+    lines = []
+    try:
+        c = _load_contract(task_dir) or {}
+        lines.append('⚡ Active Contract（Authority: overrides stale chat history）')
+        lines.append('task_dir: %s' % os.path.relpath(task_dir, project_root()))
+        for key in ('profile', 'mode', 'skill_id', 'approved', 'executor_tier'):
+            if c.get(key) is not None:
+                lines.append('%s: %s' % (key, c.get(key)))
+        params = c.get('parameters')
+        if isinstance(params, dict) and params:
+            lines.append('parameters: %s'
+                         % ', '.join('%s=%s' % (k, v) for k, v in params.items()))
+        for item in (c.get('prohibitions') or []):
+            lines.append('禁止: %s' % item)
+        for item in (c.get('out_of_scope') or []):
+            lines.append('排除: %s' % item)
+        plan = os.path.join(task_dir, 'plan.md')
+        if os.path.isfile(plan):
+            for ln in open(plan, encoding='utf-8'):
+                if ln.lstrip().startswith('- [ ]'):
+                    lines.append('当前步骤: %s' % ln.strip()[5:].strip()[:120])
+                    break
+        return lines[:max_lines]
+    except Exception:
+        return lines[:max_lines]
+
+
+def emit(payload):
+    print(json.dumps(payload, ensure_ascii=False))
+
+
+def snapshot_paths(task_dir):
+    """返回 (contract_snapshot.md, .last_compact, .last_injected) 路径；.ws_state/ 不存在则尝试创建。"""
+    st = os.path.join(task_dir, '.ws_state')
+    if not os.path.isdir(st):
+        try:
+            os.makedirs(st, exist_ok=True)
+        except Exception:
+            pass
+    return (os.path.join(st, 'contract_snapshot.md'),
+            os.path.join(st, '.last_compact'),
+            os.path.join(st, '.last_injected'))

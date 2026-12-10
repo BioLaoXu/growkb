@@ -2,11 +2,23 @@
   "hooks": {
     "SessionStart": [
       {
-        "matcher": "startup|resume",
+        "matcher": "startup",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CODEBUDDY_PROJECT_DIR/.codebuddy/hooks/check_inbox.py\"",
+            "command": "python3 \"$CODEBUDDY_PROJECT_DIR/.codebuddy/hooks/session_context.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "matcher": "manual|auto",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CODEBUDDY_PROJECT_DIR/.codebuddy/hooks/precompact_snapshot.py\"",
             "timeout": 10
           }
         ]
@@ -18,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CODEBUDDY_PROJECT_DIR/.codebuddy/hooks/suggest_title.py\"",
+            "command": "python3 \"$CODEBUDDY_PROJECT_DIR/.codebuddy/hooks/prompt_guard.py\"",
             "timeout": 5
           }
         ]
@@ -30,7 +42,19 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 .ws/bin/ws_hooks_dispatch.py pre-tool-use",
+            "command": "python3 \"$CODEBUDDY_PROJECT_DIR/.ws/bin/ws_hooks_dispatch.py\" pre-tool-use",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|execute_command|write_to_file|replace_in_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CODEBUDDY_PROJECT_DIR/.ws/bin/ws_loop_guard.py\"",
             "timeout": 10
           }
         ]
