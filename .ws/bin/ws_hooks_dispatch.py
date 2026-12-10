@@ -103,6 +103,14 @@ def main() -> int:
             return rc if rc else 2
         return _emit({"ok": False, "decision": "block", "reason": "naming_guard_blocked"}, rc)
 
+    # v3.6：第三道守卫——小写 .meta.yaml 补漏 / 契约自批拦截 / 封印与建卡硬护栏
+    rc, out, payload = _run("ws_meta_guard.py", hook_args, raw)
+    if _blocked(rc, payload):
+        if out:
+            sys.stdout.write(out)
+            return rc if rc else 2
+        return _emit({"ok": False, "decision": "block", "reason": "meta_guard_blocked"}, rc)
+
     sys.stdout.write(json.dumps({"ok": True, "decision": "allow"}, ensure_ascii=False) + "\n")
     return 0
 

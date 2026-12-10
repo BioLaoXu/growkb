@@ -9,6 +9,7 @@
 
 import os
 import re
+import glob
 import datetime
 from typing import Any, Dict, List  # noqa: E402
 
@@ -237,8 +238,11 @@ def atomic_patch_meta(task_meta_path, updates, expected_rev=None):
     import tempfile
     task_meta_path = os.path.abspath(task_meta_path)
     tdir = os.path.dirname(task_meta_path)
-    lock_path = os.path.join(tdir, '.meta.lock')
-    rev_path = os.path.join(tdir, '.meta.rev')
+    # v3.6：锁/rev 优先放 .ws_state/（已存在时），兼容旧任务根布局
+    state_dir = os.path.join(tdir, '.ws_state')
+    lock_base = state_dir if os.path.isdir(state_dir) else tdir
+    lock_path = os.path.join(lock_base, '.meta.lock')
+    rev_path = os.path.join(lock_base, '.meta.rev')
     with open(lock_path, 'w') as lf:
         fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
         try:
@@ -268,27 +272,82 @@ def atomic_patch_meta(task_meta_path, updates, expected_rev=None):
 
 
 def lock_artifacts_readonly(task_dir):
-    """P1-04：done/delivered 产物设为 OS 级只读（report.md + tables/ + figures/ 递归）。"""
+    """P1-04 + v3.6：done/delivered 产物设为 OS 级只读——
+    report.md、ACCEPTANCE.md 与整个 results/ 递归（排除 logs/），兼容主题子目录。"""
     import stat
     locked = []
-    targets = [os.path.join(task_dir, 'report.md'),
-               os.path.join(task_dir, 'results', 'tables'),
-               os.path.join(task_dir, 'results', 'figures')]
-    for t in targets:
-        if not os.path.exists(t):
-            continue
-        if os.path.isfile(t):
-            mode = os.stat(t).st_mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH)
-            os.chmod(t, mode)
-            locked.append(os.path.relpath(t, task_dir))
-        elif os.path.isdir(t):
-            for root, dirs, files in os.walk(t):
-                for f in files:
-                    fp = os.path.join(root, f)
-                    mode = os.stat(fp).st_mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH)
-                    os.chmod(fp, mode)
-                    locked.append(os.path.relpath(fp, task_dir))
+
+    def _lock_file(fp):
+        mode = os.stat(fp).st_mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH)
+        os.chmod(fp, mode)
+        locked.append(os.path.relpath(fp, task_dir))
+
+    for name in ('report.md', 'ACCEPTANCE.md'):
+        fp = os.path.join(task_dir, name)
+        if os.path.isfile(fp):
+            _lock_file(fp)
+    results_dir = os.path.join(task_dir, 'results')
+    if os.path.isdir(results_dir):
+        for root, dirs, files in os.walk(results_dir):
+            dirs[:] = [d for d in dirs if d != 'logs']
+            for f in files:
+                _lock_file(os.path.join(root, f))
     return locked
+
+
+def scripts_fingerprint(task_dir):
+    """v3.6：scripts/ 内容指纹——排序后对 (相对路径, 文件字节) 串联做 sha256。
+    ws_gate.py 终检与 seal 防审后偷改共用同一实现（单一事实源）。"""
+    import hashlib
+    h = hashlib.sha256()
+    sdir = os.path.join(task_dir, 'scripts')
+    items = []
+    if os.path.isdir(sdir):
+        for root, dirs, fs in os.walk(sdir):
+            dirs[:] = [d for d in dirs if not d.startswith('.')]
+            for f in fs:
+                fp = os.path.join(root, f)
+                items.append((os.path.relpath(fp, task_dir).replace(os.sep, '/'), fp))
+    for rel, fp in sorted(items):
+        h.update(rel.encode('utf-8'))
+        with open(fp, 'rb') as fh:
+            h.update(fh.read())
+    return h.hexdigest()
+
+
+def find_gate_receipt(task_dir):
+    """v3.6：定位门禁回执——优先 .ws_state/.gate_receipt.json，兼容旧任务根布局。"""
+    import json as _json
+    for p in (os.path.join(task_dir, '.ws_state', '.gate_receipt.json'),
+              os.path.join(task_dir, '.gate_receipt.json')):
+        if os.path.isfile(p):
+            try:
+                with open(p, encoding='utf-8') as fh:
+                    d = _json.load(fh)
+                if isinstance(d, dict):
+                    return d, p
+            except Exception:
+                pass
+    return None, None
+
+
+def set_deliverable(task_dir, packed=None, synced_to=None):
+    """v3.6：并发安全更新嵌套 deliverable.packed / deliverable.synced_to
+    （atomic_patch_meta 仅支持顶层键，此处读-并-改-整块原子写回）。"""
+    mp = os.path.join(task_dir, '.meta.yaml')
+    if not os.path.isfile(mp):
+        return {'ok': False, 'error': '任务卡不存在：%s' % mp}
+    deliver = parse_meta(mp).get('deliverable')
+    if not isinstance(deliver, dict):
+        deliver = {}
+    if packed is not None:
+        deliver['packed'] = packed
+    if synced_to is not None:
+        deliver['synced_to'] = synced_to
+    r = atomic_patch_meta(mp, {'deliverable': deliver})
+    if r.get('ok'):
+        r['deliverable'] = deliver
+    return r
 
 
 def load_stage_prompt(ws_root, new_status):
@@ -351,14 +410,61 @@ def stamp_session(task_dir, sid=None, date=None):
     return r
 
 
-def seal_task(task_dir, grade=None, no_memory=False):
-    """收尾封印：status=done（原子）+ 产物只读 + 知识快照 + 回显阶段 SOP。
-    grade<0.8 拒绝封印（评分协议）。附带记忆提炼检查（非阻断警告，P1-4.7b）。"""
-    if grade is None or float(grade) < 0.8:
-        return {'ok': False,
-                'error': '评分协议：grade 缺失或 <0.8，不封印（先完成 report-scoring 自评）'}
-    r = atomic_patch_meta(os.path.join(task_dir, '.meta.yaml'),
-                          {'status': 'done', 'grade': grade, 'kb_snapshot': kb_snapshot()})
+def seal_task(task_dir, grade=None, no_memory=False, force_reason=None):
+    """收尾封印（v3.6 硬门禁）：强制校验 ws_gate.py 签发的 .gate_receipt.json
+    （存在、ok==True 且 scripts_sha256 与实时指纹一致）才允许 status=done。
+    grade 缺省取回执 gate_score（<0.8 拒绝）；显式传入仍须 >=0.8。
+    仅显式 --force-reason（人工批准豁免）可跳过回执校验，原因记入 notes 留痕。
+    附带记忆提炼检查（非阻断警告，P1-4.7b）。"""
+    receipt, rpath = find_gate_receipt(task_dir)
+    if receipt is None:
+        if not force_reason:
+            return {'ok': False,
+                    'error': ('收尾门禁：未找到 ws_gate.py 签发的 .gate_receipt.json'
+                              '（.ws_state/ 或任务根）。先跑 '
+                              'python3 .ws/bin/ws_gate.py --task-dir <任务> 终检，'
+                              '或加 --force-reason "人工批准原因" 审计豁免。')}
+    else:
+        if not receipt.get('ok') and not force_reason:
+            return {'ok': False,
+                    'error': ('收尾门禁：.gate_receipt.json ok=False（终检未过），拒绝封印。'
+                              'failed=%s；修正后重跑 ws_gate.py。'
+                              % (receipt.get('failed_reasons') or []))}
+        cur_fp = scripts_fingerprint(task_dir)
+        if receipt.get('scripts_sha256') and receipt['scripts_sha256'] != cur_fp \
+                and not force_reason:
+            return {'ok': False,
+                    'error': ('收尾门禁：scripts/ 指纹与门禁回执不一致（审后偷改拦截）。'
+                              '修改脚本后必须重跑 ws_gate.py 重新签发回执。')}
+    # grade：缺省取回执 gate_score；显式传入必须 >=0.8
+    if grade is not None:
+        try:
+            score = float(grade)
+        except Exception:
+            return {'ok': False, 'error': 'grade 非数值：%r' % (grade,)}
+        if score < 0.8:
+            return {'ok': False, 'error': '评分协议：grade <0.8，不封印'}
+    elif receipt:
+        try:
+            score = float(receipt.get('gate_score') or 0.0)
+        except Exception:
+            score = 0.0
+        if score < 0.8:
+            return {'ok': False,
+                    'error': '收尾门禁：回执 gate_score=%.2f <0.8，拒绝封印' % score}
+    else:
+        score = 0.0
+    updates = {'status': 'done', 'grade': round(score, 2), 'kb_snapshot': kb_snapshot()}
+    if force_reason:
+        prev_notes = ''
+        try:
+            prev_notes = str(parse_meta(os.path.join(task_dir, '.meta.yaml'))
+                             .get('notes') or '')
+        except Exception:
+            prev_notes = ''
+        updates['notes'] = ((prev_notes + ' | ') if prev_notes else '') + \
+            ('[seal 豁免 %s] %s' % (datetime.date.today().isoformat(), force_reason))
+    r = atomic_patch_meta(os.path.join(task_dir, '.meta.yaml'), updates)
     if not r.get('ok'):
         return r
     # 会话烙印（前向溯源）：封印时把当次会话 ID 写入 sessions 字段（BUG-14：兼容 Antigravity）
@@ -461,10 +567,16 @@ if __name__ == '__main__':
     pp.add_argument('task')
     pp.add_argument('--set', action='append', default=[], help='KEY=VALUE')
     pp.add_argument('--expected-rev', type=int, default=None)
-    sl = sub.add_parser('seal', help='收尾封印：status=done + 产物只读 + 知识快照 + 记忆提炼检查')
+    sl = sub.add_parser('seal', help='收尾封印：硬验 ws_gate.py 门禁回执 + 脚本指纹，status=done + 产物只读')
     sl.add_argument('task')
-    sl.add_argument('--grade', required=True, help='评分协议总分（>=0.8 才允许）')
+    sl.add_argument('--grade', default=None, help='评分协议总分（缺省取门禁回执 gate_score；显式传入须 >=0.8）')
+    sl.add_argument('--force-reason', default=None,
+                    help='人工批准豁免原因（跳过回执/指纹校验，原因记入 notes 留痕）')
     sl.add_argument('--no-memory', action='store_true', help='申报本任务确无新经验（跳过提炼警告）')
+    sd = sub.add_parser('set-deliverable', help='并发安全更新嵌套 deliverable.packed / synced_to')
+    sd.add_argument('task')
+    sd.add_argument('--packed', default=None, help='交付包相对路径')
+    sd.add_argument('--synced-to', default=None, help='已同步的生产目录路径')
     sp = sub.add_parser('stage-prompt', help='回显指定状态的阶段 SOP')
     sp.add_argument('status')
     st = sub.add_parser('stamp-session', help='把会话 ID 烙进任务卡 sessions 字段（前向溯源）')
@@ -482,9 +594,12 @@ if __name__ == '__main__':
         print(json.dumps(atomic_patch_meta(t, upd, a.expected_rev), ensure_ascii=False))
     elif a.cmd == 'seal':
         t = os.path.join(ROOT, a.task) if not os.path.isabs(a.task) else a.task
-        r = seal_task(t, a.grade, no_memory=a.no_memory)
+        r = seal_task(t, a.grade, no_memory=a.no_memory, force_reason=a.force_reason)
         r['stage_hint'] = r.pop('stage_hint', None)
         print(json.dumps(r, ensure_ascii=False))
+    elif a.cmd == 'set-deliverable':
+        t = os.path.join(ROOT, a.task) if not os.path.isabs(a.task) else a.task
+        print(json.dumps(set_deliverable(t, a.packed, a.synced_to), ensure_ascii=False))
     elif a.cmd == 'stage-prompt':
         print(load_stage_prompt(ROOT, a.status) or '（无对应阶段 SOP）')
     elif a.cmd == 'stamp-session':

@@ -1,0 +1,27 @@
+schema_version: 1
+task_id: {{TASK_ID}}
+profile: bioinfo            # bioinfo (L2) | engineering (L1)
+mode: exploratory           # locked_skill（锁路径） | exploratory（锁终点）
+skill_id: null              # mode=locked_skill 时必填（.kb/docs/methods/<skill_id>/SKILL.md）
+approved: false             # 禁止 Agent 自改；须经用户确认后执行 ws_gate.py approve 落盘凭据并置 true
+executor_tier: null         # 高难任务由 planner 标 pro，开局起用 bio-executor-pro
+deliver_pdf: false          # true 时交付图须 PNG+PDF 成对（影响 ws_naming_lint PDF 告警）
+audience_and_question: >-
+  <报告读者与核心科学问题>
+inputs:
+  - path: input.xxx
+    data_type: unknown      # raw_counts | tpm | peaks | bed | bam | summary_table
+    species: unknown
+    genome: unknown
+    n_samples: 0
+parameters:
+  seed: 42
+  fdr_cutoff: 0.05
+  log2fc_cutoff: 1.0
+expected_outputs:
+  - results/<domain>/<table>.txt
+prohibitions:
+  - 禁止未校正 pvalue 冒充 FDR
+  - 禁止连续报错后私自更换方法或放宽阈值
+out_of_scope:
+  - <刻意排除项>

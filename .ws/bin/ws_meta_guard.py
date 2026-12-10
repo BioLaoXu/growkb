@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""ws_meta_guard.py — PreToolUse 第三道守卫（H-01 补漏 + 契约自批拦截 + 封印/建卡硬护栏）。
+
+挂在 ws_hooks_dispatch.py 链条（封存内核守卫 → ws_naming_guard → ws_meta_guard），
+零修改封存内核文件。fail-open：任何自身异常一律放行并写 stderr。
+
+拦截范围（仅限当前工作空间根目录 CODEBUDDY_PROJECT_DIR 之下，绝不误伤跨项目）：
+1. Write/Edit 直写小写 `.meta.yaml`（封存内核只拦大写变体，此处补盲区）；
+2. Bash 重定向 / sed -i / tee / truncate / perl -i / dd 直改 `.meta.yaml`
+   （白名单放行 .ws/bin/{ws_meta.py, ws_new_task.sh, ws_board.py, ws_gate.py}）；
+3. 契约自批（状态触发式，不误伤规划员建契约）：
+   - 放行 contract.yaml 首次创建（内容不得含 approved: true）；
+   - 拦截把 approved: 改为 true 的写入（批准仅能由 ws_gate.py approve 签发）；
+   - 拦截已存在批准凭据 .ws_state/.contract_approved.json 后对 contract.yaml 的任何写改（批准后冻结）；
+4. 拦截向已封印（status: done|delivered）任务目录下 scripts/ results/ report.md
+   ACCEPTANCE.md contract.yaml 的写入；
+5. 拦截在 projects/ 或 scratch/ 下向没有 .meta.yaml 的目录写 scripts/ 或 results/ 文件。
+"""
+import argparse
+import json
+import os
+import re
+import sys
+
+WRITE_TOOLS = ("write_to_file", "edit_file", "replace_in_file")
+BASH_TOOLS = ("execute_bash", "run_command", "bash")
+
+# 直调时的 IDE 风格工具名别名（生产链路经 dispatcher 规范化，此处双端兼容）
+TOOL_ALIASES = {"write": "write_to_file", "edit": "replace_in_file",
+                "bash": "execute_bash", "run_command": "execute_bash"}
+
+# Bash 白名单工具（合法 .meta.yaml / contract.yaml 管理入口）
+BASH_WHITELIST = (".ws/bin/ws_meta.py", ".ws/bin/ws_new_task.sh",
+                  ".ws/bin/ws_board.py", ".ws/bin/ws_gate.py")
+
+META_RE = re.compile(r"(?<![\w.])\.meta\.yaml", re.I)
+CONTRACT_RE = re.compile(r"(?<![\w.])contract\.yaml", re.I)
+BASH_WRITE_RE = re.compile(r"(?:>\s|>>\s|sed\s+(-[a-z]+\s+)*-i\b|\btee\b|\btruncate\b|"
+                           r"perl\s+(-[a-z]+\s+)*-i\b|dd\s+.*of=)", re.I)
+CONTRACT_APPROVED_TRUE_RE = re.compile(r"^approved:\s*(?:true|yes|1)\s*$", re.I | re.M)
+
+
+def fail_open(msg):
+    sys.stderr.write("[ws_meta_guard] fail-open: %s\n" % msg)
+    print(json.dumps({"ok": True, "decision": "allow"}, ensure_ascii=False))
+    return 0
+
+
+def emit_block(reason):
+    print(json.dumps({"ok": False, "decision": "block", "reason": reason},
+                     ensure_ascii=False))
+    return 2
+
+
+def _extract_path(params):
+    for key in ("file_path", "filePath", "path", "file_name", "target_file"):
+        v = params.get(key)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    return ""
+
+
+def _extract_content(params):
+    for key in ("content", "new_string", "new_str", "content_str"):
+        v = params.get(key)
+        if isinstance(v, str):
+            yield v
+    for key in ("edits", "edit"):
+        v = params.get(key)
+        if isinstance(v, list):
+            for e in v:
+                if isinstance(e, dict):
+                    for key2 in ("new_string", "new_str", "content"):
+                        if isinstance(e.get(key2), str):
+                            yield e[key2]
+
+
+def _is_below(path, root):
+    try:
+        return os.path.realpath(path).startswith(os.path.realpath(root) + os.sep)
+    except Exception:
+        return False
+
+
+def _task_status(task_dir):
+    """读任务 .meta.yaml 的 status；目录无卡返回 None。"""
+    mp = os.path.join(task_dir, ".meta.yaml")
+    if not os.path.isfile(mp):
+        return None
+    try:
+        m = re.search(r"^status:\s*(\S+)", open(mp, encoding="utf-8").read(), re.M)
+        return m.group(1) if m else ""
+    except Exception:
+        return None
+
+
+def _task_root(path, root):
+    """按工作空间布局解析路径所属任务根目录：
+    projects/<年>/<批次>/<任务>/... 或 scratch/<月>/<任务>/...；
+    不在任务区返回 None。"""
+    try:
+        rel = os.path.relpath(os.path.abspath(path), os.path.realpath(root))
+    except Exception:
+        return None
+    parts = rel.replace("\\", "/").split("/")
+    if parts[0] == "projects" and len(parts) >= 4:
+        depth = 4
+    elif parts[0] == "scratch" and len(parts) >= 3:
+        depth = 3
+    else:
+        return None
+    return os.path.join(root, *parts[:depth])
+
+
+def check_write_tool(tool_name, params, root):
+    """Write/Edit 类工具的拦截判定；返回 block 原因或 None。"""
+    path = _extract_path(params)
+    if not path:
+        return None
+    if not _is_below(path if os.path.isabs(path) else os.path.join(root, path), root):
+        return None
+    base = os.path.basename(path).lower()
+    task_dir = _task_root(path, root) or os.path.dirname(os.path.abspath(path))
+
+    # 1. 小写 .meta.yaml 直写（封存内核只查大写变体）
+    if base == ".meta.yaml":
+        return ("Direct file write to '.meta.yaml' is forbidden by Harness guardrail "
+                "(v3.6 补漏：大小写不敏感). Use '.ws/bin/ws_meta.py patch' instead.")
+
+    # 3. contract.yaml 状态触发式拦截
+    if base == "contract.yaml" and _is_below(task_dir, root):
+        status = _task_status(task_dir)
+        approved_receipt = os.path.join(task_dir, ".ws_state", ".contract_approved.json")
+        # 已批准 → 契约冻结（修订须先 ws_gate.py approve --revoke）
+        if os.path.isfile(approved_receipt):
+            return ("contract.yaml 已批准冻结（.ws_state/.contract_approved.json 存在）。"
+                    "修订流程：用户终端执行 ws_gate.py approve --revoke 作废凭据 → 修改契约 → 重跑 approve 重批。")
+        # 任何写入含 approved: true → 自批拦截（批准仅能由 ws_gate.py approve 签发）
+        for content in _extract_content(params):
+            if CONTRACT_APPROVED_TRUE_RE.search(content):
+                return ("Forbidden: Agent 不得将 contract.yaml 的 approved 置 true（契约自批拦截）。"
+                        "批准仅能由用户执行 '.ws/bin/ws_gate.py approve --task-dir <任务>' 签发。")
+        # 首次创建（approved: false）放行；已封印任务拒绝
+        if status in ("done", "delivered"):
+            return "Task is sealed (status=%s); contract.yaml is read-only." % status
+        return None
+
+    # 4/5 仅对任务目录生效（projects/ 或 scratch/ 之下）
+    if task_dir is None or not _is_below(os.path.join(task_dir, "x"), root):
+        return None
+    rel = os.path.relpath(os.path.abspath(path), task_dir).replace("\\", "/")
+    status = _task_status(task_dir)
+
+    # 4. 已封印任务产物只读
+    if status in ("done", "delivered") and (
+            rel.startswith("scripts/") or rel.startswith("results/")
+            or rel in ("report.md", "ACCEPTANCE.md", "contract.yaml")):
+        return ("Task is sealed (status=%s); writing '%s' is forbidden. "
+                "重做请建 <日期>_<slug>-v2 新任务。" % (status, rel))
+
+    # 5. 未建卡禁止写 scripts/ / results/
+    if status is None:
+        if rel.startswith("scripts/") or rel.startswith("results/") or \
+                "/scripts/" in rel or "/results/" in rel:
+            return ("No task card (.meta.yaml) found in '%s'. 建卡门禁：先 "
+                    "ws_new_task.sh 建卡并经 ws_gate.py approve 批准，再写 scripts/ 或 results/。"
+                    % task_dir)
+    return None
+
+
+def _write_targets(cmd):
+    """提取命令中带写入意图的 .meta.yaml / contract.yaml 目标 token。"""
+    targets = []
+    for m in re.finditer(r"(?:>\s*|>>\s*)([^\s;|&]+)", cmd):
+        tgt = m.group(1).strip("'\"")
+        if META_RE.search(tgt) or CONTRACT_RE.search(tgt):
+            targets.append(tgt)
+    if re.search(r"sed\s+(?:-[a-z]+\s+)*-i|perl\s+(?:-[a-z]+\s+)*-i|\btee\b|\btruncate\b|dd\s+.*of=",
+                 cmd, re.I):
+        for m in re.finditer(r"([^\s;|&]*\.(?:meta\.yaml|yaml))", cmd, re.I):
+            tgt = m.group(1).strip("'\"")
+            if META_RE.search(tgt) or CONTRACT_RE.search(tgt):
+                targets.append(tgt)
+    return targets
+
+
+def _target_in_workspace(tgt, root):
+    """启发式判断写入目标是否归属当前工作空间：
+    相对路径 → 大概率在 cwd（工作空间）内 → 视为命中；
+    绝对路径 → 仅当位于 root 之下才命中；
+    含 shell 变量（$ 开头）无法解析 → fail-open 放行（返回 False）。"""
+    tgt = tgt.strip("'\"")
+    if tgt.startswith("$"):
+        return False
+    if tgt.startswith("/"):
+        return _is_below(tgt, root)
+    return True
+
+
+def check_bash(cmd, root):
+    """Bash 类工具的拦截判定；返回 block 原因或 None。"""
+    if not cmd or not isinstance(cmd, str):
+        return None
+
+    def whitelisted():
+        return any(w in cmd for w in BASH_WHITELIST)
+
+    if whitelisted():
+        return None
+
+    # 2. Bash 直改 .meta.yaml / contract.yaml（v3.6：按目标路径归属判定，
+    #    工作区内相对路径与工作区内绝对路径拦截；变量路径与外部绝对路径 fail-open 放行）
+    for tgt in _write_targets(cmd):
+        if not _target_in_workspace(tgt, root):
+            continue
+        if META_RE.search(tgt):
+            return ("Shell redirection/sed -i into '.meta.yaml' is forbidden (v3.6 大小写不敏感). "
+                    "Use '.ws/bin/ws_meta.py patch' instead.")
+        if CONTRACT_RE.search(tgt):
+            return ("Writing contract.yaml via shell is forbidden. 契约批准仅能由 "
+                    "'.ws/bin/ws_gate.py approve' 签发；修改请用 Write/Edit（未批准前允许）。")
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Workspace meta/contract guard (v3.6)")
+    parser.add_argument("hook", choices=["pre-tool-use"])
+    parser.add_argument("--tool-name", default="")
+    parser.add_argument("--tool-input", default="{}")
+    args = parser.parse_args()
+
+    root = os.environ.get("CODEBUDDY_PROJECT_DIR") or os.getcwd()
+
+    # stdin JSON 优先（宿主协议），CLI 参数兜底
+    raw = ""
+    if not args.tool_name or args.tool_input == "{}":
+        raw = sys.stdin.read() or ""
+    try:
+        obj = json.loads(raw) if raw.strip() else {}
+    except Exception:
+        obj = {}
+    if not isinstance(obj, dict):
+        obj = {}
+    tool_name = (args.tool_name or str(obj.get("tool_name") or obj.get("toolName") or "")).lower()
+    tool_name = TOOL_ALIASES.get(tool_name, tool_name)
+    params = obj.get("tool_input") or obj.get("toolInput") or {}
+    if not params:
+        # dispatcher 以 CLI 参数透传 tool_input（stdin 优先、CLI 兜底）
+        try:
+            params = json.loads(args.tool_input) if args.tool_input and args.tool_input != "{}" else {}
+        except Exception:
+            params = {}
+    if isinstance(params, str):
+        try:
+            params = json.loads(params)
+        except Exception:
+            params = {}
+    if not isinstance(params, dict):
+        params = {}
+
+    try:
+        if tool_name in WRITE_TOOLS:
+            reason = check_write_tool(tool_name, params, root)
+            if reason:
+                return emit_block(reason)
+        elif tool_name in BASH_TOOLS:
+            cmd = params.get("command") or args.tool_input
+            reason = check_bash(str(cmd), root)
+            if reason:
+                return emit_block(reason)
+        print(json.dumps({"ok": True, "decision": "allow"}, ensure_ascii=False))
+        return 0
+    except Exception as e:
+        return fail_open(e)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
