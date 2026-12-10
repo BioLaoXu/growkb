@@ -1,0 +1,72 @@
+{
+  "name": "controltower-sidebar",
+  "displayName": "ControlTower 工作空间看板",
+  "description": "工作空间任务卡与会话看板：侧边栏浏览任务、点击 Session ID 回溯历史会话并续接",
+  "version": "0.2.1",
+  "publisher": "xufa-bioinfo",
+  "engines": { "vscode": "^1.85.0" },
+  "extensionKind": ["workspace"],
+  "activationEvents": [
+    "onView:controltower.sidebarBoard",
+    "onCommand:controltower.openFullBoard",
+    "onCommand:controltower.refresh",
+    "onCommand:controltower.restartServer",
+    "onCommand:controltower.probeCommands",
+    "onCommand:controltower.testRevealSession",
+    "onCommand:controltower.searchByBatch"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "controltower-container",
+          "title": "ControlTower",
+          "icon": "media/tower.svg"
+        }
+      ]
+    },
+    "views": {
+      "controltower-container": [
+        {
+          "type": "webview",
+          "id": "controltower.sidebarBoard",
+          "name": "任务与会话看板"
+        }
+      ]
+    },
+    "commands": [
+      { "command": "controltower.refresh", "title": "刷新看板", "category": "ControlTower", "icon": "$(refresh)" },
+      { "command": "controltower.openFullBoard", "title": "打开完整看板（编辑区宽屏）", "category": "ControlTower", "icon": "$(open-preview)" },
+      { "command": "controltower.restartServer", "title": "重启后端服务 (8792)", "category": "ControlTower" },
+      { "command": "controltower.probeCommands", "title": "探测当前 IDE 会话命令 (调试)", "category": "ControlTower" },
+      { "command": "controltower.testRevealSession", "title": "测试直达指定旧会话 (调试)", "category": "ControlTower" },
+      { "command": "controltower.searchByBatch", "title": "按批次号直查历史会话", "category": "ControlTower" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "controltower.refresh", "when": "view == controltower.sidebarBoard", "group": "navigation" },
+        { "command": "controltower.openFullBoard", "when": "view == controltower.sidebarBoard", "group": "navigation" }
+      ]
+    },
+    "configuration": {
+      "title": "ControlTower",
+      "properties": {
+        "controltower.port": { "type": "number", "default": 8792, "description": "看板后端端口" },
+        "controltower.autoStartBackend": { "type": "boolean", "default": true, "description": "后端未运行时自动拉起 ws_board.sh" }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "package": "npx @vscode/vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^2.24.0",
+    "esbuild": "^0.20.0",
+    "typescript": "^5.3.0"
+  }
+}

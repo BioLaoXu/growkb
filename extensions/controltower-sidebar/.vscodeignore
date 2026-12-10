@@ -1,0 +1,9 @@
+# SB-07：只保留运行必需产物，瘦身 .vsix
+src/**
+tsconfig.json
+esbuild.mjs
+package-lock.json
+dist/*.map
+*.vsix
+.gitignore
+node_modules/**

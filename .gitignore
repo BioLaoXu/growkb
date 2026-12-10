@@ -30,3 +30,8 @@ attachments/
 .codebuddy/settings.json
 *.doc
 *.docx
+
+# ControlTower 侧边栏插件构建产物（extensions 入库原则见 docs/vscode-sidebar-board-design.md）
+extensions/*/node_modules/
+extensions/*/dist/
+extensions/*/*.vsix
