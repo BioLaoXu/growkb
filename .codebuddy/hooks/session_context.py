@@ -8,6 +8,7 @@
 
 stdout 必须保持纯 JSON，调试信息走 stderr；fail-open。
 """
+import datetime
 import glob
 import json
 import os
@@ -47,6 +48,32 @@ def main():
             lines = contract_summary_lines(task_dir)
             if lines:
                 ctx += '\n' + '\n'.join(lines)
+
+        # v3.7：候选模型巡检提醒（>7 天未巡检或存在 missing 模型时一行提示；fail-open 零噪声）
+        try:
+            ms_path = os.path.join(root, '.codebuddy', 'agents.model_state.json')
+            ms = json.load(open(ms_path, encoding='utf-8')) if os.path.isfile(ms_path) else None
+            if isinstance(ms, dict):
+                chk = ms.get('model_check') or {}
+                missing = [m for m in (chk.get('missing') or []) if str(m).strip()]
+                stale_txt = ''
+                checked_at = chk.get('checked_at')
+                if checked_at:
+                    age = (datetime.datetime.now()
+                           - datetime.datetime.fromisoformat(str(checked_at))).days
+                    if age > 7:
+                        stale_txt = '候选模型巡检已 %d 天未更新(阈值 7 天)' % age
+                else:
+                    stale_txt = '候选模型尚未巡检'
+                if missing:
+                    stale_txt = (stale_txt + '；' if stale_txt else '') \
+                        + '存在不可用模型待人工重配: %s' % ', '.join(missing)
+                if stale_txt:
+                    ctx += ('\n$$ Model Check $$ ' + stale_txt
+                            + ' —— 建议主控用 ListModels 做差集巡检后 '
+                              'ws_agents_sync.py --record-check 落盘。')
+        except Exception:
+            pass
 
         emit({'continue': True,
               'hookSpecificOutput': {'hookEventName': 'SessionStart',

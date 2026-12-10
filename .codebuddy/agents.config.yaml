@@ -1,5 +1,14 @@
 # Harness v3.6 多智能体单一配置中心（示例模板；生效副本 = agents.config.yaml）
 # 换账号/换模型：只改本文件 → 跑 python3 .ws/bin/ws_agents_sync.py 重渲染，绝不手改 .md
+#
+# model 字段两种形态（2026-12-10 起支持 List，单字符串向后兼容）：
+# - 字符串：行为同 v3.6，恒定使用该模型；
+# - List（从左到右 = 优先级）：渲染只写"当前激活位"模型进 .md（宿主 model 单值，
+#   无法自动回退）。委派失败/额度用尽时主控执行
+#   `python3 .ws/bin/ws_agents_sync.py --model-failed <角色>` 右移换档；
+#   临时故障恢复后 `--model-reset <角色>` 回首选。候选耗尽停在末位并告警。
+# - 模型下架由巡检发现：主控用 ListModels 与候选做差集后 `--record-check @json`
+#   落盘；missing 只提醒人工重新配置，不自动切换。兜底候选建议用平台具体 ID。
 schema_version: 1
 defaults:
   max_review_rounds: 3                # 打回上限（复用 REVIEW.md 断路器）
@@ -12,7 +21,7 @@ defaults:
 roles:
   bio-scout:                          # 可选侦察员（enabled: false 即同步移出 agents/）
     enabled: true
-    model: "lite"                     # 极速低积分别名（可覆盖为实机可用具体 model ID）
+    model: [hy4flash-free, hy4flash, glm-5.3-flash, deepseek-v4.1-flash]   # 用户 2026-12-10 拍板
     mode: agentic
     permissionMode: plan              # 5.0 规范：plan 模式保证只读探查
     tools: [Read, Grep, Glob]
@@ -20,14 +29,14 @@ roles:
     description: 只读探查生产目录、表头与 .kb 先例，回传 <=40 行结构化简报
   bio-planner:
     enabled: true
-    model: "reasoning"                # 强推理别名（可覆盖为具体强模型 ID）
+    model: [glm-5.3, deepseek-v4-pro, minimax-m4, kimi-k3-2]   # 用户 2026-12-10 拍板（规划档）
     mode: agentic
     tools: [Read, Grep, Glob, Write]  # 仅写 contract.yaml / plan.md
     disable-model-invocation: false   # 允许用户与自动选择呼出
     description: 依据侦察简报制定 contract.yaml 与 plan.md，不亲自写长分析代码
   bio-executor:
     enabled: true
-    model: "lite"                     # 低积分编码别名（默认主力）
+    model: [hy4flash-free, hy4flash, glm-5.3-flash, deepseek-v4.1-flash]   # 用户 2026-12-10 拍板
     mode: agentic
     tools: [Read, Grep, Glob, Write, Edit, Bash]
     disable-model-invocation: true
@@ -41,7 +50,7 @@ roles:
     description: 兜底升档执行员：触发熔断、审稿返工未通过或高难任务时接管攻坚
   bio-reviewer:
     enabled: true
-    model: "reasoning"                # 强推理/多模态别名（看图+冷审）
+    model: [glm-5.3, deepseek-v4-pro, minimax-m4, kimi-k3-2]   # 用户 2026-12-10 拍板（冷审档）
     mode: agentic
     tools: [Read, Grep, Glob, ViewImage]   # 纯只读+看图，物理禁止 Write/Edit/Bash
     disable-model-invocation: false

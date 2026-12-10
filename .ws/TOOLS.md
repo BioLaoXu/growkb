@@ -24,7 +24,7 @@
 | `ws_board.py` / `ws_board.sh` | 看板（api 受理写 .ws_state/.env_check.yaml） | `--self-test` |
 | `ws_backup.sh` | 元数据+工具区备份（KB 级） | 删除类操作前随手跑 |
 | `ws_session_find.py` | 会话检索（B 层 jsonl） | `--list` / `--text <关键词>` |
-| `ws_agents_sync.py` | **v3.6 多智能体配置同步** | `--scope project\|user`；`--dry-run`；`--check` |
+| `ws_agents_sync.py` | **v3.6 多智能体配置同步 + v3.7 model 候选 List/换档/巡检** | `--scope project\|user`；`--dry-run`；`--check`；`--model-failed <角色>`（委派失败右移换档）；`--model-reset <角色>`；`--record-check @json`（ListModels 差集落盘） |
 | `ws_hooks_dispatch.py` | PreToolUse 守卫调度链 | （Hook 自动挂载，不手工调） |
 | `ws_meta_guard.py` | **v3.6 第三道守卫**：小写 .meta.yaml 补漏/契约自批/封印与建卡硬护栏 | （Hook 自动挂载） |
 | `ws_loop_guard.py` | **v3.6 PostToolUse 熔断**：连续失败≥3/同脚本改≥4 → 强停汇报 | （Hook 自动挂载） |
