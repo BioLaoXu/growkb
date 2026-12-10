@@ -112,7 +112,7 @@ function render(){
         ${planned ? `<button class="danger" data-act="del" data-task="${esc(t.rel_path)}">删除</button>`:''}
         ${(t.status==='done'||t.status==='wip')?`<button data-act="deliver" data-task="${esc(t.rel_path)}">打包+交付</button>`:''}
       </td>
-      <td><b>${t.task_id}</b><br><small class="path" title="${esc(absPath(t))}（点击复制）" onclick="copyTaskPath('${esc(t.task_id)}')">${esc(t.rel_path)}</small></td>
+      <td><b class="path" title="${esc(absPath(t))}（点击复制）" onclick="copyTaskPath('${esc(t.task_id)}')">${esc(t.task_id)}</b></td>
       <td>${t.product||'—'}</td>
       <td><small>${t.updated||'—'}</small></td></tr>`);
   }

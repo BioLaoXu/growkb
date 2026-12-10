@@ -14,10 +14,12 @@ tr:hover td{background:#16213b}
 button{background:#1e293b;color:#93c5fd;border:1px solid #334155;border-radius:4px;
 padding:3px 8px;cursor:pointer;font-size:.82em;margin:1px;white-space:nowrap}
 #tasks td:nth-child(5){white-space:nowrap}   /* UI 批次：新列序下操作列=第 5 列 */
+#tasks td:nth-child(8){white-space:nowrap}   /* UI 批次：更新列时间不折行 */
 button:hover{background:#334155} button.danger{color:#fca5a5;border-color:#7f1d1d}
 button.primary{background:#2563eb;color:#fff;border-color:#2563eb}
-/* UI 批次：任务路径折行收窄列宽 + 点击复制绝对路径；网页版会话摘要单行省略 */
-.path{display:inline-block;max-width:170px;word-break:break-all;cursor:pointer}
+/* UI 批次：任务名超链接折行收窄列宽 + 点击复制绝对路径；网页版会话摘要单行省略
+   min-width 防窄屏被挤压成一字一行（break-all 的 min-content 只有 1 字符） */
+.path{display:inline-block;max-width:240px;min-width:130px;word-break:break-all;cursor:pointer}
 .path:hover{text-decoration:underline;color:#93c5fd}
 .sess-1line{display:inline-block;max-width:150px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
 .sess-btns{white-space:nowrap}   /* 进入会话/详情强制单行 */
@@ -27,7 +29,7 @@ button.armed{color:#fca5a5;border-color:#ef4444;background:#2a1215}
 .srch input{padding-right:26px}
 .srch-x{position:absolute;right:3px;padding:0 5px;border:none;background:none;color:#64748b;font-size:1.1em;cursor:pointer;margin:0}
 .srch-x:hover{background:none;color:#e2e8f0}
-.srch input:placeholder-shown + .srch-x{display:none}
+.srch input:placeholder-shown + .srch-x{opacity:.35}   /* UI 批次：× 常驻显示，空搜索时弱化 */
 .mut{color:#64748b;font-size:.85em} .wrap{max-width:1280px;margin:0 auto}
 details{background:#1e293b;border-radius:8px;padding:10px 14px;margin:10px 0}
 details label{display:inline-block;min-width:88px;font-size:.85em;color:#94a3b8}
@@ -58,6 +60,7 @@ width:560px;max-width:92vw;max-height:70vh;overflow:auto}
 /* v2.1：窄屏横向滚动看全 8 列 + 侧边栏自适应收紧 */
 .tbl-wrap{overflow-x:auto;width:100%}
 .tbl-wrap table{min-width:760px}
+#tasks{min-width:1080px}   /* UI 批次：8 列任务表窄屏不挤压，横向滚动 */
 @media (max-width:720px){body{padding:8px}.bar input{width:100%}.wrap{padding:0 2px}details input,details textarea{width:100%!important;max-width:100%}}
 </style></head><body><div class="wrap">
 <h1>🛫 ControlTower · 工作空间看板 <span class="mut" id="time"></span></h1>
@@ -113,4 +116,4 @@ width:560px;max-width:92vw;max-height:70vh;overflow:auto}
   <div class="row"><button onclick="mClose(false)">取消</button>
   <button class="primary" id="mOk">确定</button></div>
 </div></div>
-<script src="/.ws/board/app.js?v=12"></script></body></html>
+<script src="/.ws/board/app.js?v=15"></script></body></html>
