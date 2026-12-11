@@ -28,6 +28,10 @@
 | `ws_hooks_dispatch.py` | PreToolUse 守卫调度链 | （Hook 自动挂载，不手工调） |
 | `ws_meta_guard.py` | **v3.6 第三道守卫**：小写 .meta.yaml 补漏/契约自批/封印与建卡硬护栏 | （Hook 自动挂载） |
 | `ws_loop_guard.py` | **v3.6 PostToolUse 熔断**：连续失败≥3/同脚本改≥4 → 强停汇报 | （Hook 自动挂载） |
+| `ws_learn.py` | **EAL 编排核心**：extract（seal 钩子自动）/ advise（建卡自动注入 eal_advice.md）/ record-usage / promote-skill / publish-skill / audit；除 publish-skill 外全 fail-open | `audit` 盘点 staging 积压；`publish-skill --id <slug>`（人工拍板） |
+| `ws_memory.py` | MEMEX 记忆库（EAL L1）：search 纯只读、scope 别名归一、共享脱敏器 | `search --product ... --request ...`；`add`（stage_report SOP 手工入库） |
+| `ws_env_skill_router.py` | SKILL 两阶段路由 + SKILL_INDEX 重建（相对路径）+ 生产目录深核验 | `build-index --ws-root`；`check --ws-root --task-dir ...`（受理预检） |
+| `ws_config.py` | 工作区配置读写（kb.scope_aliases / org.sanitize_extra_patterns 等） | `get <键>`；`--self-test` |
 
 ## Tier 2 · 封存内核（只读，禁改禁伪造）
 
@@ -39,7 +43,8 @@
 
 ## Tier 3 · 挂起原型（[EXPERIMENTAL]，不进日常链）
 
- embodied_plan / rrsi / rsiflow_diag / open_science_wal / disco_distill / env_skill_router（受理预检仍按 stage_accept SOP 手工调用）/ memory（MEMEX 入库，按 stage_report SOP 手工调用）——均为 `ws_*.py` 前缀，见 `.ws/bin/` 实际清单。
+已归档（2026-12-11，`.ws/archive/` 保留 git `R` 历史）：`ws_embodied_plan.py` / `ws_rrsi.py` / `ws_rsiflow_diag.py` / `ws_open_science_wal.py` / `ws_disco_distill.py`。
+原挂起的 `env_skill_router` / `memory` 已随 EAL 落地升入 Tier 1 主链。
 
 ## 已废弃入口
 
