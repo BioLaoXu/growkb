@@ -148,17 +148,29 @@ def handle_pre_tool_use(tool_name: str, tool_input_json: str) -> None:
 
     # 2. DGM 防自关幻觉检测铁律：禁止修改受保护的评测器与护栏脚本或伪造 .grade_receipt.json
     if tool_name in ("write_to_file", "edit_file", "replace_in_file", "execute_bash", "bash"):
-        for kernel_f in SEALED_KERNEL_FILES:
-            if kernel_f in raw_str and (
-                tool_name in ("write_to_file", "edit_file", "replace_in_file")
-                or re.search(rf"(?:>|rm|mv|cp|sed\s+-i|chmod)\s+.*{re.escape(kernel_f)}", raw_str)
-            ):
-                print(json.dumps({
-                    "ok": False,
-                    "decision": "block",
-                    "reason": f"DGM SELF-MODIFICATION GUARD: '{kernel_f}' is part of the sealed evaluation kernel and cannot be modified or forged by the Agent.",
-                }))
-                sys.exit(2)
+        # v2 精准化：写类工具只判目标路径参数（与前后续防线一致的四键），不再全文扫描载荷；
+        # 正文/文档合法提及内核文件名不再误伤。bash 分支维持原目标级正则。
+        _write_tools_dgm = ("write_to_file", "edit_file", "replace_in_file")
+        _path_keys_dgm = ("filePath", "target_file", "file_path", "path")
+        if tool_name in _write_tools_dgm:
+            _tgt = " ".join(str(params.get(k, "")) for k in _path_keys_dgm)
+            for kernel_f in SEALED_KERNEL_FILES:
+                if kernel_f in _tgt:
+                    print(json.dumps({
+                        "ok": False,
+                        "decision": "block",
+                        "reason": f"DGM SELF-MODIFICATION GUARD: '{kernel_f}' is part of the sealed evaluation kernel and cannot be modified or forged by the Agent.",
+                    }))
+                    sys.exit(2)
+        else:
+            for kernel_f in SEALED_KERNEL_FILES:
+                if re.search(rf"(?:>|rm|mv|cp|sed\s+-i|chmod)\s+.*{re.escape(kernel_f)}", raw_str):
+                    print(json.dumps({
+                        "ok": False,
+                        "decision": "block",
+                        "reason": f"DGM SELF-MODIFICATION GUARD: '{kernel_f}' is part of the sealed evaluation kernel and cannot be modified or forged by the Agent.",
+                    }))
+                    sys.exit(2)
 
     # 3. 拦截对 META.yaml 的直接文件写操作（强制走 ws_meta.py）
     if tool_name in ("write_to_file", "edit_file", "replace_in_file") and "META.yaml" in raw_str:
