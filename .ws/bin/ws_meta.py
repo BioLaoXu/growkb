@@ -530,30 +530,93 @@ def seal_task(task_dir, grade=None, no_memory=False, force_reason=None):
         atomic_patch_meta(mp, {'sessions': prev})
     locked = lock_artifacts_readonly(task_dir)
     prompt = load_stage_prompt(ROOT, 'done')
-    # 记忆提炼检查：本任务是否已有溯源经验（.kb/memory 含 .staging 全域搜任务 id）
+    # ---- EAL Step3：先抽离 Recipe / 记账 pass，再做 memory_check（严格 fail-open，永不阻塞 seal）----
+    eal_receipt = None
+    try:
+        import subprocess as _sp
+        _learn = os.path.join(ROOT, '.ws', 'bin', 'ws_learn.py')
+        if os.path.isfile(_learn):
+            _py = _cfg_get('tools.python', 'python3') or 'python3'
+            _tmo = int(_cfg_get('harness.gate_sub_timeout_sec', 120) or 120)
+            _sp.run([_py, _learn, 'extract', '--task-dir', task_dir],
+                    capture_output=True, text=True, timeout=_tmo)
+            _sp.run([_py, _learn, 'record-usage', '--task-dir', task_dir,
+                     '--outcome', 'pass'], capture_output=True, text=True, timeout=_tmo)
+            # EAL Step5.6：loop_trip 记账（守卫侧由 bio-agents-p0 v2 落 loop_events，
+            # 此处在 seal 时点补记；(task_id, outcome) 去重防重复；熔断语义归因 method_failed）
+            _st = os.path.join(task_dir, '.ws_state')
+            if os.path.isfile(os.path.join(_st, 'loop_events.jsonl')) or \
+                    os.path.isfile(os.path.join(_st, '.executor_halted.json')):
+                _sp.run([_py, _learn, 'record-usage', '--task-dir', task_dir,
+                         '--outcome', 'loop_trip', '--reason-code', 'method_failed'],
+                        capture_output=True, text=True, timeout=_tmo)
+    except Exception as _e:
+        sys.stderr.write('[ws_meta] EAL extract/record-usage fail-open: %s\n' % _e)
+    try:
+        _rp = os.path.join(task_dir, '.ws_state', '.eal_extract.json')
+        if os.path.isfile(_rp):
+            eal_receipt = json.load(open(_rp, encoding='utf-8'))
+    except Exception:
+        eal_receipt = None
+    # 记忆提炼检查：本任务是否已有溯源经验（os.walk 全域含 .staging/.superseded，
+    # 修复旧 glob '**' 不匹配隐藏目录导致 .staging 漏扫的盲区）
     tid = ''
     mp = os.path.join(task_dir, '.meta.yaml')
     if os.path.isfile(mp):
         m = re.search(r'^id:\s*(\S+)', open(mp, encoding='utf-8').read(), re.M)
         tid = m.group(1) if m else ''
     extracted = False
+    mem_yaml_paths = []
     if tid:
         mem_dir = os.path.join(ROOT, '.kb', 'memory')
-        for p2 in glob.glob(os.path.join(mem_dir, '**', '*.yaml'), recursive=True):
+        if os.path.isdir(mem_dir):
+            for _root_d, _dirs, _files in os.walk(mem_dir):
+                for _fn in _files:
+                    if _fn.endswith('.yaml'):
+                        mem_yaml_paths.append(os.path.join(_root_d, _fn))
+        for p2 in mem_yaml_paths:
             try:
                 if tid in open(p2, encoding='utf-8').read():
                     extracted = True
                     break
             except Exception:
                 pass
+    # EAL：本任务刚抽离 Recipe / 自动起草了避坑记忆，同样视为满足沉淀要求
+    eal_recipe = bool(eal_receipt and eal_receipt.get('ok')
+                      and (eal_receipt.get('recipe') or eal_receipt.get('memory_draft')))
+    mem_via_yaml = extracted
+    extracted = extracted or eal_recipe
+    # 阻力信号任务（熔断/冷审打回/-v2 返工）：必须存在 .staging 避坑草稿
+    resistance = False
+    if tid:
+        _st = os.path.join(task_dir, '.ws_state')
+        if os.path.isfile(os.path.join(_st, 'loop_events.jsonl')) or \
+                os.path.isfile(os.path.join(_st, '.executor_halted.json')):
+            resistance = True
+        elif os.path.isfile(os.path.join(_st, 'REVIEW_VERDICT.json')):
+            try:
+                _rv = json.load(open(os.path.join(_st, 'REVIEW_VERDICT.json'),
+                                     encoding='utf-8'))
+                resistance = (int(_rv.get('round') or 1) > 1
+                              or str(_rv.get('verdict')) == 'block')
+            except Exception:
+                pass
+        if not resistance and re.search(r'-v[2-9]$', os.path.basename(task_dir.rstrip('/'))):
+            resistance = True
     r2 = {'ok': True, 'rev': r['rev'], 'locked_files': len(locked),
           'kb_snapshot': kb_snapshot(), 'stage_hint': prompt,
-          'memory_check': {'source_task': tid, 'extracted': extracted}}
+          'memory_check': {'source_task': tid, 'extracted': extracted,
+                           'eal_recipe': eal_recipe, 'resistance': resistance}}
     if sess_stamp:
         r2['sessions'] = sess_stamp
     if not extracted and not no_memory:
         r2['memory_warning'] = ('本任务尚无提炼经验条目——请提炼 0-3 条（ws_memory.py add，'
-                                '默认进 staging）或确认确无新经验后加 --no-memory 重跑')
+                                '默认进 staging）或确认确无新经验后加 --no-memory 重跑；'
+                                '或由 seal 自动触发的 EAL extract 抽离 Recipe 满足沉淀要求')
+    if resistance and not mem_via_yaml and not no_memory:
+        r2['resistance_memory_required'] = ('本任务存在阻力信号（熔断/打回/返工），但尚无关联的'
+                                            '.staging 避坑草稿——EAL extract 应已自动起草，'
+                                            '请人工补充完善后 promote')
     return r2
 
 

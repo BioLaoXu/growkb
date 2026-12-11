@@ -39,12 +39,17 @@ DEFAULTS = {
         "contract_id_regex": r"(?<![0-9])(9\d{10})(?![0-9])",
         "contract_extract_patterns": [r"(SP[0-9]{5,})", r"(XJYF-[A-Za-z0-9]+)",
                                       r"^[0-9]{8}_(.+)$"],
+        # EAL Step1：记忆/配方脱敏额外正则（批号/合同号主正则之外的补充，如 HT 系合同号）
+        "sanitize_extra_patterns": [r"\bHT\d{4,}\b"],
         "report_title": "分析报告",
         "report_lang": "zh-CN",
     },
     "board": {"host": "127.0.0.1", "port": 8792, "cmd_timeout_sec": 600},
     "tools": {"python": "python3", "rscript": "Rscript", "archive_format": "tar.gz"},
-    "kb": {"dir": ".kb", "git_remote": ""},
+    "kb": {"dir": ".kb", "git_remote": "",
+           # EAL Step1：scope 归一化别名（add/search/list 自动映射，消除 cuttag/cut_tag 等碎片）
+           "scope_aliases": {"cuttag": "cut_tag", "cut-tag": "cut_tag",
+                             "workspace-harness": "harness", "data-report": "report"}},
     "backup": {"dir": ".ws/backup", "keep": 10},
     "host": {
         "ide_type": "codebuddy",

@@ -1,0 +1,9 @@
+# .ws/preapprove.yaml — 分级预授权台账（EAL 选项 B）
+# 所有权：用户。Agent 禁改本文件（契约红线）；仅经用户在终端执行
+#   ws_gate.py preapprove add/list/remove
+# 或用户手工编辑落盘。条目字段：id / profile(any|engineering|bioinfo) /
+#   mode(any|exploratory|locked_skill) / slug_pattern(正则) / max_uses(0=不限) /
+#   expires_at(YYYY-MM-DD，缺省=created_at+default_expiry_days) / created_at / note
+# 预授权不豁免 global-safety 高危命令红线（rm -rf/chmod/覆盖数据/重活/批量替换仍逐条确认）。
+default_expiry_days: 90
+entries: []

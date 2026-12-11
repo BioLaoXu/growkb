@@ -195,17 +195,14 @@ planned ──▶ wip ──▶ done ──▶ delivered
 | `ws_manifest.py` | **v3.6 复现清单** capture/diff | `capture --task-dir`；`diff A B` |
 | `ws_agents_sync.py` | **v3.6 多智能体配置同步**（agents.config.yaml → agents/*.md） | `--scope project\|user`；`--check` |
 
-| `ws_disco_distill.py` | DisCo 四段式蒸馏：已交付任务 → 三层技能包（SKILL/plan_skeleton/references/scripts） | `distill-task ...`、`route --product X --request "..."` |
-| `ws_embodied_plan.py` | 零发散计划编译器：前置口径拦截 + plan.md 结构锁（`.plan_lock.json`） | `compile-plan`、`verify-plan-lock`、`record-trial` |
-| `ws_rrsi.py` | 自进化调度：L0 编辑预算/防泄漏/L2 成本锁/L1 剪枝 + `validate-tree` 出场铁律 | `plan-round`、`select-candidate`、`validate-tree` |
+| `ws_learn.py` | **EAL 证据门控自学习编排核心**：三层资产漏斗（Memory→Recipe→Skill），除 publish-skill 外全 fail-open | `extract --task-dir`、`advise --product ... --request ...`、`record-usage --task-dir --outcome ...`、`promote-skill`、`publish-skill --id`、`audit` |
 | `ws_guard_hook.py` | PreToolUse 守卫：拦直写 META.yaml、rm -rf projects/、拦真值保险箱路径级访问（stdin 协议，fail-open） | 由 `.codebuddy/settings.json` hook 调用 |
-| `ws_open_science_wal.py` | 预执行意图日志 + 幂等重试核实（重跑前先查盘）+ 参数血缘绑定 + 凭据剥离执行 | `pre-exec`、`reconcile-retry`、`bind-lineage`、`scrub-env-run` |
-| `ws_rsiflow_diag.py` | 瓶颈诊断路由：局部错误→ARTIFACTS 任务内修，跨任务复发→HARNESS 改框架；失败也记账 | `diagnose`、`record-intervention` |
+> 原 `ws_disco_distill.py` / `ws_embodied_plan.py` / `ws_rrsi.py` / `ws_rsiflow_diag.py` / `ws_open_science_wal.py` 五个挂起原型已归档至 `.ws/archive/`（git 历史 `R` 记录可查；其 `validate_harness2_tree` 静态断链核验已精简并入 `ws_kb.sh check`）。
 
 
 > v3.6 起工具按三层分层治理（核心现役/封存内核/挂起原型），完整速查卡见 `.ws/TOOLS.md`；
 > 任务根机器控制文件统一收敛到 `<task>/.ws_state/`（门禁回执/批准凭据/冷审裁决/环境核验）。
-**审查契约**：根目录 `REVIEW.md`（Anthropic 六层防御）——审查收敛四断路器（≤3 轮 / 第 2 轮起只审新增 Diff / Nit≤2 条 / 意见指纹幂等）与风险分级审批（Low 0 人 / Medium 1 人 / High 2 人，SHA 绑定失效）。
+**审查契约**：根目录 `REVIEW.md`（Anthropic 六层防御）——审查收敛四断路器（≤3 轮 / 第 2 轮起只审新增 Diff / Nit≤2 条 / 意见指纹幂等）与风险分级审批（Low 0 人 / Medium 1 人 / High 1 人 approve + Reviewer 冷审闭环，SHA 绑定失效）。
 
 ---
 

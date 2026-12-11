@@ -3,6 +3,13 @@
 > 语义化版本：架构变更 → 主版本（v3）；加功能/脚本 → 次版本（v2.x）；修 bug → 补丁（v2.0.x）。
 > 每次变更：先改这里，再 `git commit` + `git tag`。
 
+## v2.8.0 — 2026-12-11（EAL 证据门控自学习闭环 + 分级预授权）
+
+- **EAL 落地**：新增 ws_learn.py 六子命令（extract/advise/record-usage/promote-skill/publish-skill/audit，除 publish-skill 外全 fail-open）；ws_memory.py 改纯只读 search + scope 归一化 + 共享脱敏器；seal/建卡/record-review/会话哨兵全链接线；规格书 docs/eal-self-learning-architecture-20261211.md（v1.2.1）
+- **分级预授权（选项 B）**：ws_gate.py check_contract 台账匹配分支（过期/profile/mode/slug_pattern/max_uses 五道）+ preapprove add/list/remove 子命令（TTY 守卫）+ .ws/preapprove.yaml 台账（仅用户可维护）；契约模板 preapprove_ref 字段
+- **Phase C**：5 休眠原型 git mv 归档 .ws/archive/；validate_harness2_tree 精简并入 ws_kb.sh check（三铁律断链核验）；REVIEW.md 去 ws_disco_distill.py 强绑、High 级改 1 人 approve + Reviewer 冷审闭环；SKILL_INDEX 相对路径 + verified:false 路由过滤
+- **并发批次 bio-agents P0/P1**：six-agents 蓝图（bio-reporter 新角色 + 模板）、ws_report_lint/ws_delivery_build 报告引擎、ws_loop_guard v2（loop_events.jsonl 任务级落盘）、check_review block_category 强校验
+
 ## v2.6.0 — 2026-11-14（v5-afk-pack 推荐项接入）
 
 - **WAL 幂等重试**：新增 ws_open_science_wal.py —— `pre-exec` 预执行意图日志 + `reconcile-retry` 重试前查盘（长脚本超时中断后不再重复执行，产物落盘即 SKIP_RETRY）+ `bind-lineage` 参数血缘绑定（每张图倒查代码+参数快照）+ `scrub-env-run` 凭据剥离执行

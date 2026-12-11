@@ -9,7 +9,7 @@ updatedAt: 2026-12-10T00:00:00.000Z
 
 > 细则手册：`docs/workspace-ops-reference.md`（pwb 信息卡受理、七B/七C 命名细则、回执、KB 入库、MEMEX、备份/Git 规程）；低频命令查 `.ws/TOOLS.md`。
 
-1. **任务分级与双门禁**：`L0` 问答/只读直接回答不建卡；`L1` 工程、`L2` 生信分析必须 ① 建卡（`bash .ws/bin/ws_new_task.sh`，临时任务加 `-S`）② 写 `<task>/contract.yaml`（模板 `.ws/templates/contract.yaml.tmpl`），并经**用户**执行 `python3 .ws/bin/ws_gate.py approve --task-dir <任务>` 批准后方可写代码（Agent 禁自改 `approved:`）。报告、判定 JSON、最终图表必须落卡内 `results/`，temp 目录不算交付；每次回复写明卡路径。
+1. **任务分级与双门禁**：`L0` 问答/只读直接回答不建卡；`L1` 工程、`L2` 生信分析必须 ① 建卡（`bash .ws/bin/ws_new_task.sh`，临时任务加 `-S`）② 写 `<task>/contract.yaml`（模板 `.ws/templates/contract.yaml.tmpl`），并经**用户**执行 `python3 .ws/bin/ws_gate.py approve --task-dir <任务>` 批准后方可写代码（Agent 禁自改 `approved:`）。**分级预授权豁免**（EAL 选项 B）：例行类任务可由用户在 `.ws/preapprove.yaml` 台账登记分类条目（仅用户可维护，Agent 禁改台账），契约登记 `preapprove_ref` 指向条目 id 后，`check_contract` 台账命中即免逐卡 approve；新类型/核心框架类仍走逐卡 approve，预授权不豁免 global-safety 高危命令红线。报告、判定 JSON、最终图表必须落卡内 `results/`，temp 目录不算交付；每次回复写明卡路径。
 2. **数据只读与软链**：`/data/Report`、`/data/rawdata`、`/data/database` 只读；输入一律 `ln -s` 命名 `input.*`，禁 `cp` 大文件；单任务产出 ≤ 200MB；禁删 `projects/` 下任何内容。
 3. **双轨执行律**：命中 `.kb/docs/methods/ROUTER.yaml` 的需求走 `mode: locked_skill` 锁路径直调标准脚本；未命中走 `mode: exploratory` 锁终点（目录/表头/指标先定，交用户确认）。工程底线：一语言一文件、一步骤一脚本（`scripts/NN_<domain>_<action>.{sh,R,py}` + 薄壳 `run_all.sh`）、统计与绘图分离、脚本可单跑（禁硬编码路径）；长输出卸载 `results/logs/`，查表用 `ws_table_peek.py` 禁 `cat`。
 4. **运行时纪律**：连续报错 ≥3 次或同脚本连改 ≥4 次未跑通 → 立即停手汇报「现象→根因→候选方案」，禁私换方法/放宽阈值；统计表产出后、大规模绘图与写报告前执行 Mid-Work Gate 停顿复核。

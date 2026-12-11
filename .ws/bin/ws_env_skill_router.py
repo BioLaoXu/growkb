@@ -26,7 +26,7 @@ from ws_contract import emit_error, emit_success
 from ws_meta import dump_simple_yaml, load_simple_yaml
 
 
-def parse_skill_frontmatter(md_path: Path) -> Dict[str, Any]:
+def parse_skill_frontmatter(md_path: Path, ws_root: Path = None) -> Dict[str, Any]:
     text = md_path.read_text(encoding="utf-8")
     if not text.startswith("---"):
         return {}
@@ -35,7 +35,11 @@ def parse_skill_frontmatter(md_path: Path) -> Dict[str, Any]:
         return {}
     fm = load_simple_yaml(parts[1])
     fm["skill_id"] = md_path.parent.name
-    fm["path"] = str(md_path)
+    # EAL Step6.4：索引一律写工作区相对路径（绝对路径会随机器漂移且污染交付）
+    try:
+        fm["path"] = str(md_path.relative_to(ws_root)) if ws_root else str(md_path)
+    except ValueError:
+        fm["path"] = str(md_path)
     desc = str(fm.get("description", ""))
     # 解析 load/skip 双半描述
     load_part, skip_part = desc, ""
@@ -75,6 +79,9 @@ def route_skills(index_items: List[Dict[str, Any]], product: str, request_text: 
     candidates: List[Dict[str, Any]] = []
 
     for item in index_items:
+        # EAL Step6.4：verified:false 的草稿条目不参与路由（两阶段发布防线）
+        if item.get("verified") is False:
+            continue
         prod_codes = [str(x).lower() for x in (item.get("product_codes") or [])]
         product_match = (not prod_codes) or (product.lower() in prod_codes) or any(p in product.lower() for p in prod_codes)
 
@@ -134,7 +141,7 @@ def main() -> None:
         methods_dir.mkdir(parents=True, exist_ok=True)
         items: List[Dict[str, Any]] = []
         for sk_md in sorted(methods_dir.glob("*/SKILL.md")):
-            fm = parse_skill_frontmatter(sk_md)
+            fm = parse_skill_frontmatter(sk_md, ws_root)
             if fm:
                 items.append(fm)
         idx_path = methods_dir / "SKILL_INDEX.yaml"
@@ -194,7 +201,7 @@ def main() -> None:
         # 3. 加载或自动构建 SKILL_INDEX 并执行两阶段路由
         skills_list: List[Dict[str, Any]] = []
         for sk_md in sorted(methods_dir.glob("*/SKILL.md")):
-            fm = parse_skill_frontmatter(sk_md)
+            fm = parse_skill_frontmatter(sk_md, ws_root)
             if fm:
                 skills_list.append(fm)
         candidates = route_skills(skills_list, args.product, args.request)

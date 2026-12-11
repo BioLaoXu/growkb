@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-ws_memory.py — MEMEX v3.5 经验记忆引擎
-新增吸收自 MemT-1.0 (arXiv:2610.26825, 记忆原生大模型) 与 MemOS：
-1. 对称橡皮擦机制 (Symmetrized Erase-Before-Write):
-   当写入或更新某 scope 下的记忆时，自动扫描同 trigger 子空间的旧记忆，对正交/过时冲突项执行强度衰减 (erase_factor = 1 - ||u||^2) 或直接归档擦除，防止长期递归更新中的状态发散。
-2. 半衰期指数遗忘门 (Half-Life Exponential Forget Gate):
-   每条记忆赋予半衰期 tau_half_life_days (默认 90 天)，检索时有效权重乘以 2^(-age_days / tau_half_life_days)。
-3. 固定容量池上限 (Fixed-Capacity Memory State Cap, 仿 MemT-1.0 固定 40MB 状态):
-   每个 scope 严格限制最多 MAX_ACTIVE_SLOTS_PER_SCOPE (默认 32 条，总计 < 64KB) 活跃记忆；超出容量时自动按有效能量评分淘汰最低分条目入 .superseded/，保证无论累积多少万个任务，记忆体积永不膨胀！
-4. 断点反事实核验标记 (Breakpoint Counterfactual Validation):
-   支持记录 --breakpoint-error 与 --counterfactual-verified，优先提权在真实报错断点上验证把失败扭转为成功的经验。
+ws_memory.py — MEMEX v4 经验记忆引擎（EAL Step1 底座）
+
+EAL v4 关键变更（2026-12-11，docs/eal-self-learning-architecture-20261211.md Step1）：
+1. 拆除 MemT-1.0 误衰减橡皮擦：同 scope 新旧经验触发词重叠不再自动衰减旧记忆
+   memory_strength（overlap>0 即最高削 65% 会误杀互补经验，且越常用衰减越快）。
+   仅保留 --erase-ids 显式替代归档 + 固定容量池淘汰 + 半衰期遗忘门。
+2. 检索与统计分离：search 100% 纯只读（不再回写 .kb/memory/*.yaml）；
+   hits / last_hit / applied_tasks 统一读写 .kb/.eal_usage.json
+   （fcntl.flock + 临时文件 os.replace 原子落盘，只读文件系统静默 fail-open）；
+   读取侧兼容旧 YAML 的 hits / retrieved_hits 字段，消除双轨分裂。
+3. scope 归一化：kb.scope_aliases（ws_config）+ 内建默认在 add/search/list 自动映射，
+   支持逗号分隔多 scope（如 cut_tag,global）。
+4. 共享脱敏器 sanitize_text()：组织级批号/合同号正则改从 org.* 配置读取（单一事实源），
+   供本脚本 add 反具象化校验与 ws_learn.py extract 配方脱敏共用。
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import time
@@ -28,14 +34,93 @@ from ws_meta import dump_simple_yaml, load_simple_yaml
 MAX_ACTIVE_SLOTS_PER_SCOPE = 32
 DEFAULT_HALF_LIFE_DAYS = 90.0
 
-CONCRETE_LEAK_PATTERNS = [
-    (r"\bXJYF-[A-Za-z0-9]+\b", "Batch identifier (XJYF-...)"),
-(r"\bHT\d{4,}\b", "Contract ID (e.g. HT2026...)"),
-(r"\bSP\d{6,}\b", "Contract ID (SP...)"),
+# 结构性泄漏模式（与组织无关，固定保留）
+STRUCTURAL_LEAK_PATTERNS = [
     (r"\b202\d[-_]?\d{2}[-_]?\d{2}\b", "Specific calendar date"),
     (r"/(?:projects|home|data|mnt|working_dir)/[A-Za-z0-9_./-]+", "Hardcoded filesystem path"),
     (r"\b(?:sample|Sample|SAMPLE)[-_]?\d+\b", "Task-specific sample identifier"),
 ]
+
+# scope 归一化内建兜底（ws_config kb.scope_aliases 可覆盖/扩展）
+DEFAULT_SCOPE_ALIASES = {
+    "cuttag": "cut_tag", "cut-tag": "cut_tag",
+    "workspace-harness": "harness", "data-report": "report",
+}
+
+
+def _config_leak_patterns() -> List[Tuple[str, str]]:
+    """组织级泄漏检测正则（单一事实源 = ws_config org.*）；fail-open 回落内建兜底。"""
+    fallback = [r"\bXJYF-[A-Za-z0-9]+\b", r"\bHT\d{4,}\b", r"\bSP\d{6,}\b"]
+    pats: List[str] = []
+    try:
+        import ws_config as _cfg
+        for key in ("org.batch_id_regex", "org.contract_id_regex"):
+            v = _cfg.get(key, default="")
+            if v:
+                pats.append(str(v))
+        for p in (_cfg.get("org.contract_extract_patterns", default=[]) or []):
+            p = str(p)
+            if p and not p.startswith("^"):   # 锚定整行的提取模板不是泄漏检测器
+                pats.append(p)
+        for p in (_cfg.get("org.sanitize_extra_patterns", default=[]) or []):
+            pats.append(str(p))
+    except Exception:
+        return [(p, "Org identifier") for p in fallback]
+    if not pats:
+        pats = fallback
+    return [(p, "Org identifier") for p in pats]
+
+
+def leak_patterns() -> List[Tuple[str, str]]:
+    """组织级 + 结构性泄漏模式合并列表（add 校验与 extract 脱敏共用同一套）。"""
+    return _config_leak_patterns() + STRUCTURAL_LEAK_PATTERNS
+
+
+def sanitize_text(text: str) -> Tuple[str, List[str]]:
+    """共享脱敏器：返回 (脱敏后文本, 命中描述列表)。
+
+    ws_memory.add 用命中列表做反具象化拒绝校验；
+    ws_learn.py extract 用脱敏文本生成 Recipe 配方卡（EAL Step1.3 共用约定）。
+    """
+    hits: List[str] = []
+    clean = str(text)
+    for pat, label in leak_patterns():
+        try:
+            m = re.search(pat, clean)
+        except re.error:
+            continue
+        if m:
+            hits.append(f"{label}: '{m.group(0)}'")
+            clean = re.sub(pat, "[[REDACTED]]", clean)
+    return clean, hits
+
+
+def _scope_aliases() -> Dict[str, str]:
+    try:
+        import ws_config as _cfg
+        v = _cfg.get("kb.scope_aliases", default=None)
+        if isinstance(v, dict) and v:
+            return {str(k).strip().lower(): str(val).strip().lower()
+                    for k, val in v.items()}
+    except Exception:
+        pass
+    return dict(DEFAULT_SCOPE_ALIASES)
+
+
+def scope_set(scope: str) -> Set[str]:
+    """把 scope 字符串（可逗号分隔多值）经 SCOPE_ALIASES 归一化为规范 token 集合。"""
+    aliases = _scope_aliases()
+    out: Set[str] = set()
+    for part in str(scope or "").split(","):
+        t = part.strip().lower()
+        if t:
+            out.add(aliases.get(t, t))
+    return out
+
+
+def scope_match(item_scope: str, query_scope: str) -> bool:
+    """同义碎片化 scope 交集匹配（如 cuttag 经验可被 --scope cut_tag 命中）。"""
+    return bool(scope_set(item_scope) & scope_set(query_scope))
 
 
 def normalize_trigger(t: str) -> str:
@@ -59,7 +144,7 @@ def jaccard_2gram(a: str, b: str) -> float:
 def check_anti_concretization(trigger_list: List[str], content: str) -> List[str]:
     combined = " ".join(trigger_list) + " " + content
     violations: List[str] = []
-    for pat, label in CONCRETE_LEAK_PATTERNS:
+    for pat, label in leak_patterns():
         m = re.search(pat, combined)
         if m:
             violations.append(f"Detected {label}: '{m.group(0)}'")
@@ -88,13 +173,13 @@ def apply_memt_eraser_and_capacity_cap(
     max_slots: int = MAX_ACTIVE_SLOTS_PER_SCOPE,
 ) -> Dict[str, Any]:
     """
-    MemT-1.0 橡皮擦机制 + 固定状态容量预算控制：
-    1. 对显式指定 --erase-ids 或同 trigger 键重叠的旧记忆执行对称擦除衰减 [I - u^T u]
-    2. 若当前 scope 正式记忆数超过 max_slots，自动将能量最低的条目移入 .superseded/
+    EAL v4：仅保留 (1) --erase-ids 显式替代归档 与 (2) 固定容量池按留存能量淘汰。
+    原 MemT-1.0"同 scope 触发词重叠即自动衰减旧记忆"的对称橡皮擦已拆除
+    （overlap>0 即削 65% 会误杀互补经验）；半衰期遗忘门保留在检索能量计算中。
     """
     now_ts = time.time()
     erased_list: List[str] = []
-    attenuated_list: List[str] = []
+    attenuated_list: List[str] = []   # EAL v4 起恒为空，保留键位兼容旧调用方
     scope_items: List[Tuple[float, Path, Dict[str, Any]]] = []
 
     for f in sorted(mem_dir.glob("*.yaml")):
@@ -103,7 +188,7 @@ def apply_memt_eraser_and_capacity_cap(
         item = load_simple_yaml(f.read_text(encoding="utf-8"))
         mid = str(item.get("id", f.stem))
         if mid in erase_ids and mid != new_id:
-            # 显式橡皮擦擦除
+            # 显式橡皮擦擦除（人工传入 --erase-ids 明确被替代的旧条目）
             item["erased_by"] = new_id
             item["erased_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts))
             dst = superseded_dir / f"{mid}.erased.yaml"
@@ -112,17 +197,7 @@ def apply_memt_eraser_and_capacity_cap(
             erased_list.append(mid)
             continue
 
-        if str(item.get("scope", "")).lower() == scope.lower():
-            if mid != new_id:
-                old_trigs = {normalize_trigger(str(x)) for x in (item.get("trigger") or [])}
-                overlap = len(new_triggers & old_trigs) / float(max(1, len(new_triggers | old_trigs)))
-                if overlap > 0:
-                    # MemT-1.0 SGDN-2: 平行分量乘以 (1 - ||u||^2) 收缩而不放大正交噪声
-                    u_norm_sq = min(0.65, overlap * 0.5)
-                    old_s = float(item.get("memory_strength", 1.0))
-                    item["memory_strength"] = round(old_s * (1.0 - u_norm_sq), 4)
-                    f.write_text(dump_simple_yaml(item), encoding="utf-8")
-                    attenuated_list.append(mid)
+        if scope_match(str(item.get("scope", "")), scope):
             energy = compute_memt_retention_energy(item, now_ts)
             scope_items.append((energy, f, item))
 
@@ -160,6 +235,61 @@ def load_all_memories(mem_dir: Path, include_staging: bool = True) -> List[Tuple
             for f in sorted(stg.glob("*.yaml")):
                 out.append((f, load_simple_yaml(f.read_text(encoding="utf-8")), True))
     return out
+
+
+def usage_ledger_path(ws_root: Path) -> Path:
+    return ws_root / ".kb" / ".eal_usage.json"
+
+
+def load_usage_ledger(ws_root: Path) -> Dict[str, Any]:
+    try:
+        with open(usage_ledger_path(ws_root), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def record_usage_stats(ws_root: Path, kind: str, item_id: str,
+                       apply_task: str = None) -> bool:
+    """向 .kb/.eal_usage.json 记录检索统计（fcntl.flock + 临时文件 os.replace 原子落盘）。
+
+    EAL Step1.2：检索与统计分离——search 纯只读知识正文，统计只进本账本；
+    只读文件系统等任何异常一律静默 fail-open 返回 False，绝不阻塞调用方。
+    """
+    try:
+        ledger_p = usage_ledger_path(ws_root)
+        os.makedirs(str(ledger_p.parent), exist_ok=True)
+        lock_p = str(ledger_p) + ".lock"
+        with open(lock_p, "w") as lf:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                data = load_usage_ledger(ws_root)
+                rec = data.setdefault(kind, {}).setdefault(str(item_id), {})
+                rec["hits"] = int(rec.get("hits", 0)) + 1
+                rec["last_hit"] = time.strftime("%Y-%m-%d", time.gmtime())
+                if apply_task:
+                    tasks = list(rec.get("applied_tasks") or [])
+                    if apply_task not in tasks:
+                        tasks.append(apply_task)
+                    rec["applied_tasks"] = tasks
+                data["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                tmp = str(ledger_p) + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump(data, fh, ensure_ascii=False, indent=2)
+                os.replace(tmp, ledger_p)
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+        return True
+    except Exception:
+        return False
+
+
+def lookup_hits(ws_root: Path, kind: str, item_id: str) -> Dict[str, Any]:
+    """读取账本中的单条统计；无记录返回空 dict（调用方回退旧 YAML 字段）。"""
+    data = load_usage_ledger(ws_root)
+    rec = (data.get(kind) or {}).get(str(item_id))
+    return rec if isinstance(rec, dict) else {}
 
 
 def main() -> None:
@@ -234,6 +364,8 @@ def main() -> None:
         content_md5 = hashlib.md5(args.content.strip().encode("utf-8")).hexdigest()
         norm_new_triggers = {normalize_trigger(t) for t in triggers}
         erase_ids = [x.strip() for x in args.erase_ids.split(",") if x.strip()]
+        # EAL Step1.3：scope 归一化（别名映射 + 逗号多值），写入统一用规范串
+        scope_canonical = ",".join(sorted(scope_set(args.scope)))
 
         conflicts: List[Dict[str, Any]] = []
         for fpath, item, is_stg in load_all_memories(mem_dir, include_staging=True):
@@ -251,7 +383,7 @@ def main() -> None:
             old_triggers = {normalize_trigger(str(x)) for x in (item.get("trigger") or [])}
             trig_overlap = norm_new_triggers & old_triggers
             sim_2gram = jaccard_2gram(args.content, old_content)
-            same_scope = (str(item.get("scope", "")).lower() == args.scope.lower())
+            same_scope = scope_match(str(item.get("scope", "")), args.scope)
 
             hybrid_sim = sim_2gram + (0.20 if same_scope else 0.0) + min(0.30, len(trig_overlap) * 0.15)
             if hybrid_sim >= 0.45 or sim_2gram >= 0.32 or (same_scope and len(trig_overlap) >= 2):
@@ -283,13 +415,12 @@ def main() -> None:
         entry = {
             "id": args.id,
             "type": args.type,
-            "scope": args.scope,
+            "scope": scope_canonical,
             "task": args.task,
             "trigger": triggers,
             "content": args.content.strip(),
             "evidence": args.evidence,
             "superseded": erase_ids if erase_ids else None,
-            "retrieved_hits": 0,
             "applied_tasks": [args.task],
             "memory_strength": 1.0,
             "half_life_days": DEFAULT_HALF_LIFE_DAYS,
@@ -306,7 +437,7 @@ def main() -> None:
         eraser_report = {}
         if args.promote or erase_ids:
             eraser_report = apply_memt_eraser_and_capacity_cap(
-                mem_dir, superseded_dir, args.scope, args.id, norm_new_triggers, erase_ids, max_slots=args.max_slots
+                mem_dir, superseded_dir, scope_canonical, args.id, norm_new_triggers, erase_ids, max_slots=args.max_slots
             )
         emit_success("memory.add", {"operation": "ADD", "path": str(out_file), "entry": entry, "memt_eraser": eraser_report})
 
@@ -386,7 +517,7 @@ def main() -> None:
             exp = str(item.get("expiration") or "9999-12-31")
             if exp < today:
                 continue
-            if args.scope and str(item.get("scope", "")).lower() != args.scope.lower():
+            if args.scope and not scope_match(str(item.get("scope", "")), args.scope):
                 continue
 
             triggers = [normalize_trigger(str(x)) for x in (item.get("trigger") or [])]
@@ -397,13 +528,13 @@ def main() -> None:
             stage_weight = 0.6 if is_stg else 1.0
             score = stage_weight * energy * (trig_hits * 2.5 + sim_2gram * 3.5)
             if score > 0.20:
-                item["retrieved_hits"] = int(item.get("retrieved_hits", 0)) + 1
-                if args.apply_task and not is_stg:
-                    app = list(item.get("applied_tasks") or [])
-                    if args.apply_task not in app:
-                        app.append(args.apply_task)
-                    item["applied_tasks"] = app
-                fpath.write_text(dump_simple_yaml(item), encoding="utf-8")
+                # EAL Step1.2：search 纯只读——不再回写 yaml，统计进 .eal_usage.json（fail-open）
+                rec = lookup_hits(ws_root, "memories", str(item.get("id") or fpath.stem))
+                if record_usage_stats(ws_root, "memories",
+                                      str(item.get("id") or fpath.stem),
+                                      apply_task=args.apply_task):
+                    rec = lookup_hits(ws_root, "memories", str(item.get("id") or fpath.stem))
+                legacy_hits = item.get("hits", item.get("retrieved_hits", 0))
                 results.append({
                     "id": item.get("id"),
                     "score": round(score, 3),
@@ -413,6 +544,7 @@ def main() -> None:
                     "type": item.get("type"),
                     "trigger": item.get("trigger"),
                     "content": item.get("content"),
+                    "hits": rec.get("hits", legacy_hits),
                     "applied_tasks_count": len(item.get("applied_tasks") or []),
                 })
 
@@ -422,13 +554,16 @@ def main() -> None:
     elif args.cmd == "list":
         entries_out: List[Dict[str, Any]] = []
         for fpath, item, is_stg in load_all_memories(mem_dir, include_staging=True):
-            if args.scope and str(item.get("scope", "")).lower() != args.scope.lower():
+            if args.scope and not scope_match(str(item.get("scope", "")), args.scope):
                 continue
+            rec = lookup_hits(ws_root, "memories", str(item.get("id") or fpath.stem))
+            legacy_hits = item.get("hits", item.get("retrieved_hits", 0))
             entries_out.append({
                 "id": item.get("id"),
                 "type": item.get("type"),
                 "scope": item.get("scope"),
-                "hits": item.get("hits", item.get("retrieved_hits", 0)),
+                "hits": rec.get("hits", legacy_hits),   # EAL Step1.2：账本优先，兼容旧 yaml 双轨字段
+                "last_hit": rec.get("last_hit"),
                 "applied_tasks_count": len(item.get("applied_tasks") or []),
                 "last_verified": str(item.get("last_verified")) if item.get("last_verified") is not None else None,
                 "status": "staging" if is_stg else "formal",

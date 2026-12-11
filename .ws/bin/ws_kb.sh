@@ -163,6 +163,52 @@ do_check() {
       echo "  [FAIL] $f（py_compile 失败）"; fail=$((fail + 1))
     fi
   done < <(find "$KB/code/python" "$KB/cli/python" -name '*.py' 2>/dev/null)
+  # Harness² 静态断链核验（原 ws_rrsi.py validate_harness2_tree 精简版，纯标准库）
+  # Rule 1: 每个 SKILL.md 目录名必须出现在 SKILL_INDEX.yaml 或常驻路由文本中
+  # Rule 2: 常驻规则/提示词禁残留未替换的 '{{' / '{%' 模板括号
+  # Rule 3: SKILL.md 与常驻文本点名的 .ws/bin/*.py 脚本必须物理存在
+  n=$((n + 1))
+  tree_out=$(python3 - "$WS_ROOT" "$KB" <<'PY'
+import os, re, sys
+ws_root, kb = sys.argv[1], sys.argv[2]
+errors = []
+rules_dir = os.path.join(ws_root, '.codebuddy', 'rules')
+prompts_dir = os.path.join(ws_root, '.ws', 'prompts')
+always_on_files = []
+for d in (rules_dir, prompts_dir):
+    if os.path.isdir(d):
+        always_on_files += [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.endswith('.md')]
+idx_file = os.path.join(kb, 'docs', 'methods', 'SKILL_INDEX.yaml')
+always_on_text = ''
+for f in always_on_files:
+    txt = open(f, encoding='utf-8', errors='ignore').read()
+    always_on_text += '\n' + txt
+    if '{{' in txt or '{%' in txt:
+        errors.append('Rule 2: unresolved template braces in %s' % os.path.basename(f))
+idx_text = open(idx_file, encoding='utf-8', errors='ignore').read() if os.path.exists(idx_file) else ''
+routing_surface = always_on_text + '\n' + idx_text
+methods_dir = os.path.join(kb, 'docs', 'methods')
+skill_files = []
+if os.path.isdir(methods_dir):
+    skill_files = [os.path.join(methods_dir, d, 'SKILL.md') for d in sorted(os.listdir(methods_dir))
+                   if os.path.exists(os.path.join(methods_dir, d, 'SKILL.md'))]
+for sk in skill_files:
+    name = os.path.basename(os.path.dirname(sk))
+    txt = open(sk, encoding='utf-8', errors='ignore').read()
+    if name not in routing_surface:
+        errors.append("Rule 1: skill '%s' not registered in SKILL_INDEX.yaml or always-on routing text" % name)
+    for ref in sorted(set(re.findall(r'\b(ws_[a-z0-9_]+\.py)\b', txt + '\n' + always_on_text))):
+        if not os.path.exists(os.path.join(ws_root, '.ws', 'bin', ref)):
+            errors.append('Rule 3: referenced script .ws/bin/%s does not exist' % ref)
+if errors:
+    print('\n'.join(errors))
+sys.exit(1 if errors else 0)
+PY
+) || tree_rc=$?
+  if [[ ${tree_rc:-0} -ne 0 ]]; then
+    echo "  [FAIL] Harness² 断链核验"; printf '%s\n' "$tree_out" | sed 's/^/    /'
+    fail=$((fail + 1)); tree_rc=0
+  fi
   if [[ $fail -eq 0 ]]; then
     echo "[OK] 语法体检通过：$n 个文件"
   else

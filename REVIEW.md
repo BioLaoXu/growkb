@@ -6,7 +6,7 @@
 - **Docs/Report Lie（报告与数据不符）**：`report.md` 中的显著行数、上下调方向、Top 基因或富集通路与 `tables/*.tsv` 实盘数据不一致。
 - **Plan Lock Violation（计划结构篡改）**：命中锁死技能（`LOCKED_EXPLOITATION`）时，擅自增删或重排 `plan.md` 标准步骤，或弃用绑定的 `.kb/code/` 函数。
 - **Scientific Threshold Degradation（静默降标）**：将未校正 `pvalue < 0.05` 冒充 `FDR/padj < 0.05`，或未经人工确认擅自剔除样本。
-- **Config / Skill Misroute（方案错配）**：未通过 `ws_disco_distill.py` 或 `ws_env_skill_router.py` 绑定合规方案。
+- **Config / Skill Misroute（方案错配）**：未通过 `ws_env_skill_router.py` 绑定合规方案（绑定检查以 `SKILL_INDEX.yaml` 两阶段路由结果为准）。
 - **Polyglot Script Violation（脚本混写/套脚本）**：单文件混写或动态生成其他语言脚本（Python 写出 `.R`/`.sh`、Bash heredoc 吐 `.R`/`.py`、超过 1 行的 `Rscript -e`/`python3 -c` 内联块），一律 🔴 阻断，要求拆分为独立 `scripts/0X_*.{sh,R,py}`。
 - **Unverified Silent Empty Output（静默空产物）**：`|| true` 后未配对 `test -s` 断言，或合法空结果未写表头哨兵 + `*.skip.txt`、`touch` 空文件交差。
 - **Stat-Plot Coupling（统计绘图耦合）**：统计脚本直接画图，或绘图脚本内写死显著性阈值/重算统计量（阈值必须显式参数化；表命名须符合 workspace-convention 七C）。
@@ -32,4 +32,4 @@
 |---|---|---|---|
 | **Low** | 已命中 `LOCKED_EXPLOITATION` 技能的常规报告生成、文档排版微调 | **0 人**（全绿自动放行） | — |
 | **Medium** | 新增或修订 `.kb/docs/methods/*/SKILL.md`、自定义分析脚本参数调整 | **1 人** | 报告或代码 SHA256 一旦变更，旧批准立即失效 |
-| **High** | 修改 `.ws/bin/` 核心框架脚本、放宽统计学阈值、跨批次合并重算 | **2 人** | 强制双人审计，Agent 的 Approve 永远不算数 |
+| **High** | 修改 `.ws/bin/` 核心框架脚本、放宽统计学阈值、跨批次合并重算 | **1 人**（用户 approve）+ Reviewer 冷审闭环 | Agent 的 Approve 永远不算数；Reviewer 意见须闭环处置（`ws_gate.py record-review`）后方可置 `done` |

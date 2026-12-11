@@ -11,6 +11,9 @@
       .ws_state/REVIEW_VERDICT.json（自动绑定实时 scripts_sha256）。
   主命令 --task-dir <dir> [--profile bioinfo|engineering] [--legacy] [--skip-review]
       八项确定性检查 → .ws_state/.gate_receipt.json（兼容读旧任务根）。
+  preapprove add|list|remove — EAL 选项 B 分级预授权台账维护（用户终端执行，
+      Agent 禁改 .ws/preapprove.yaml；契约 preapprove_ref 命中台账 → check_contract
+      免逐卡 approve，走 .contract_preapproved.json 独立回执，不伪造 approve 凭据）。
 
 检查项：meta / contract(approve 凭据哈希) / script_lint / naming_lint /
 report(表格对齐) / acceptance(图任务视检结论) / evidence(证据键硬校验) / review。
@@ -138,14 +141,150 @@ def check_meta(task_dir):
     return True, "meta ok"
 
 
+def _preapprove_ledger_path():
+    return os.path.join(WS_ROOT, ".ws", "preapprove.yaml")
+
+
+def _load_preapprove_ledger():
+    """加载预授权台账（用户所有，此处纯只读）。返回 (dict, None) 或 (None, 错误消息)。"""
+    p = _preapprove_ledger_path()
+    if not os.path.isfile(p):
+        return None, "预授权台账 %s 不存在（须由用户创建/维护）" % os.path.relpath(p, WS_ROOT)
+    try:
+        import yaml
+        data = yaml.safe_load(open(p, encoding="utf-8")) or {}
+    except Exception as e:
+        return None, "预授权台账解析失败：%s" % e
+    if not isinstance(data, dict):
+        return None, "预授权台账顶层必须是映射"
+    data.setdefault("entries", [])
+    if not isinstance(data["entries"], list):
+        return None, "预授权台账 entries 必须是列表"
+    return data, None
+
+
+def _preapprove_usage_count(entry_id):
+    """统计台账条目已预授权的不同任务数（usage 记录由 gate 写入 .ws/preapprove_usage.jsonl）。"""
+    p = os.path.join(WS_ROOT, ".ws", "preapprove_usage.jsonl")
+    seen = set()
+    try:
+        with open(p, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    continue
+                if rec.get("entry_id") == entry_id and rec.get("task_id"):
+                    seen.add(str(rec["task_id"]))
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        sys.stderr.write("[ws_gate] preapprove usage read fail-open: %s\n" % e)
+    return seen
+
+
+def _record_preapprove_usage(entry_id, task_id, contract_sha256):
+    """追加预授权使用记录（fail-open：写失败不阻断门禁，仅 stderr）。"""
+    p = os.path.join(WS_ROOT, ".ws", "preapprove_usage.jsonl")
+    rec = {"entry_id": entry_id, "task_id": task_id,
+           "contract_sha256": contract_sha256,
+           "at": datetime.datetime.now().isoformat(timespec="seconds")}
+    try:
+        import tempfile as _tf
+        line = json.dumps(rec, ensure_ascii=False) + "\n"
+        try:
+            with open(p, "a", encoding="utf-8") as fh:
+                fh.write(line)
+        except FileNotFoundError:
+            fd, tmp = _tf.mkstemp(dir=os.path.dirname(p), suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(line)
+            os.replace(tmp, p)
+    except Exception as e:
+        sys.stderr.write("[ws_gate] preapprove usage append fail-open: %s\n" % e)
+
+
+def _check_preapprove(task_dir, contract, cpath, ref, st):
+    """EAL 选项 B：预授权台账匹配分支。命中 → 写独立预授权回执并放行；未命中 → 明确原因（回落 approve）。"""
+    ledger, err = _load_preapprove_ledger()
+    if ledger is None:
+        return False, "预授权引用 preapprove_ref=%s 校验失败：%s（可改走 ws_gate.py approve）" % (ref, err)
+    entry = None
+    for e in ledger["entries"]:
+        if isinstance(e, dict) and str(e.get("id") or "").strip() == ref:
+            entry = e
+            break
+    if entry is None:
+        return False, ("预授权引用 preapprove_ref=%s 在台账中不存在（可用条目：%s）。"
+                       "请用户在终端维护台账或改走 ws_gate.py approve"
+                       % (ref, ", ".join(str(e.get("id")) for e in ledger["entries"] if isinstance(e, dict)) or "无"))
+    today = datetime.date.today()
+    exp_raw = entry.get("expires_at")
+    if exp_raw is None:
+        created = entry.get("created_at")
+        try:
+            base = datetime.date.fromisoformat(str(created)[:10]) if created else today
+            exp = base + datetime.timedelta(days=int(ledger.get("default_expiry_days") or 90))
+        except Exception:
+            return False, "预授权条目 %s 缺有效 expires_at/created_at，视为未授权（改走 approve）" % ref
+    else:
+        try:
+            exp = datetime.date.fromisoformat(str(exp_raw)[:10])
+        except Exception:
+            return False, "预授权条目 %s expires_at 格式非法（须 YYYY-MM-DD）" % ref
+    if today > exp:
+        return False, "预授权条目 %s 已过期（expires_at=%s）。请用户续期或改走 ws_gate.py approve" % (ref, exp)
+    eprof = str(entry.get("profile") or "any").strip().lower()
+    if eprof not in ("any", str(contract.get("profile") or "").strip().lower()):
+        return False, ("预授权条目 %s 限定 profile=%s，与契约 profile=%s 不匹配"
+                       % (ref, eprof, contract.get("profile")))
+    emode = str(entry.get("mode") or "any").strip().lower()
+    if emode not in ("any", str(contract.get("mode") or "").strip().lower()):
+        return False, ("预授权条目 %s 限定 mode=%s，与契约 mode=%s 不匹配"
+                       % (ref, emode, contract.get("mode")))
+    pat = str(entry.get("slug_pattern") or "").strip()
+    if pat:
+        try:
+            if not re.match(pat, os.path.basename(task_dir.rstrip(os.sep))):
+                return False, ("预授权条目 %s slug_pattern=%s 不匹配任务 %s"
+                               % (ref, pat, os.path.basename(task_dir.rstrip(os.sep))))
+        except re.error as e:
+            return False, "预授权条目 %s slug_pattern 正则非法：%s" % (ref, e)
+    max_uses = int(entry.get("max_uses") or 0)
+    tid = os.path.basename(task_dir.rstrip(os.sep))
+    if max_uses > 0:
+        used = _preapprove_usage_count(ref)
+        if tid not in used and len(used) >= max_uses:
+            return False, ("预授权条目 %s 已达次数上限（max_uses=%d，已用 %d 个任务）。"
+                           "请用户上调/续期或改走逐卡 approve" % (ref, max_uses, len(used)))
+    csha = sha256_file(cpath)
+    atomic_write_json(os.path.join(st, ".contract_preapproved.json"), {
+        "preapproved": True, "entry_id": ref, "task_id": tid,
+        "profile": contract.get("profile"), "mode": contract.get("mode"),
+        "expires_at": exp.isoformat(), "contract_sha256": csha,
+        "checked_at": datetime.datetime.now().isoformat(timespec="seconds"),
+    })
+    _record_preapprove_usage(ref, tid, csha)
+    return True, "contract ok（预授权命中：%s，expires=%s；approved 凭据路径不涉及）" % (ref, exp.isoformat())
+
+
 def check_contract(task_dir, profile):
     # v3.7 修复（BUG-6.3）：engineering 不再整项跳过——同样校验 approved + 凭据哈希 + 预期产物
     contract, cpath = load_contract(task_dir)
     if contract is None:
         return False, "contract.yaml 不存在（模板 .ws/templates/contract.yaml.tmpl）"
-    if contract.get("approved") is not True:
-        return False, "contract.yaml approved != true（须经用户 ws_gate.py approve 批准）"
     st = state_dir(task_dir)
+    if contract.get("approved") is not True:
+        # EAL 选项 B 分级预授权：契约登记 preapprove_ref 且台账命中 → 免逐卡 approve；
+        # 台账只读校验（台账本身仅用户可维护），不伪造 approve 凭据，走独立预授权回执。
+        ref = str(contract.get("preapprove_ref") or "").strip()
+        if ref:
+            return _check_preapprove(task_dir, contract, cpath, ref, st)
+        return False, ("contract.yaml approved != true（须经用户 ws_gate.py approve 批准；"
+                       "例行类任务可由用户在 .ws/preapprove.yaml 台账登记预授权并在此契约登记 preapprove_ref）")
     receipt_p = os.path.join(st, ".contract_approved.json")
     if not os.path.isfile(receipt_p):
         return False, "批准凭据 .ws_state/.contract_approved.json 不存在（须用户终端执行 approve）"
@@ -367,7 +506,37 @@ def check_review(task_dir, profile, mode):
     # v3.7 修复（BUG-6.4）：指纹强制比对——缺失或被改成 ""/null 也一律拒绝（防绕过）
     if verdict.get("scripts_sha256") != cur:
         return False, "冷审后 scripts/ 被改动（指纹不一致）——重新冷审或重跑 record-review"
-    return True, "review ok（round=%s 指纹一致）" % verdict.get("round")
+    # 蓝图 SYS-G6 / CHK-5（2026-12-11）：四项冷审裁决强校验
+    blob = json.dumps(verdict, ensure_ascii=False)
+    if "VISUAL_UNVERIFIED" in blob:
+        return False, ("冷审含 VISUAL_UNVERIFIED（无看图证据）——"
+                       "禁止凭代码猜图过关，须由多模态 Reviewer 重新冷审")
+    crit = verdict.get("scientific_critique")
+    if not isinstance(crit, dict) or not any(
+            isinstance(v, str) and v.strip() for v in crit.values()):
+        return False, "scientific_critique 缺失或全空（魔鬼代言人质疑为模式A必答项）"
+    bc = verdict.get("block_category")
+    if not isinstance(bc, str) or not bc.strip():
+        return False, "block_category 缺失（EAL 归因必填：none|recipe_premise_mismatch|method_failed|coding_bug|visual_issue|env_oom|other）"
+    checked = verdict.get("visual_assets_checked")
+    if not isinstance(checked, list) or not checked:
+        return False, "visual_assets_checked 缺失或为空（必须逐张列出亲看过的交付图）"
+    imgs = []
+    root = os.path.join(task_dir, "results")
+    for dirpath, _dirs, files in os.walk(root):
+        for f in files:
+            if f.lower().endswith((".png", ".jpg", ".jpeg")):
+                imgs.append(os.path.relpath(os.path.join(dirpath, f), task_dir))
+    norm_checked = [str(p).replace("\\", "/").lstrip("./") for p in checked]
+    missing = [rel for rel in imgs
+               if not any(c.endswith(rel) or c.endswith("/" + rel) or os.path.basename(c) == os.path.basename(rel)
+                          for c in norm_checked)]
+    if missing:
+        return False, ("visual_assets_checked 未覆盖 %d 张交付图（示例：%s）——"
+                       "全量图审漏图裁决不予通过" % (len(missing), "; ".join(missing[:3])))
+    return True, ("review ok（round=%s 指纹一致；VISUAL_UNVERIFIED/critique/"
+                  "block_category/全图覆盖 %d 张 均过）"
+                  % (verdict.get("round"), len(imgs)))
 
 
 # ---------------- 子命令 ----------------
@@ -442,6 +611,85 @@ def _approve_core(cpath, receipt_p):
     return 0
 
 
+LEDGER_HEADER = """# .ws/preapprove.yaml — 分级预授权台账（EAL 选项 B）
+# 所有权：用户。Agent 禁改本文件（契约红线）；仅经用户在终端执行
+#   ws_gate.py preapprove add/list/remove
+# 或用户手工编辑落盘。条目字段：id / profile(any|engineering|bioinfo) /
+#   mode(any|exploratory|locked_skill) / slug_pattern(正则) / max_uses(0=不限) /
+#   expires_at(YYYY-MM-DD，缺省=created_at+default_expiry_days) / created_at / note
+# 预授权不豁免 global-safety 高危命令红线（rm -rf/chmod/覆盖数据/重活/批量替换仍逐条确认）。
+"""
+
+
+def _dump_preapprove_ledger(data):
+    """整表原子重写台账（仅 preapprove 子命令在用户终端调用）。保留头注释。"""
+    import yaml
+    body = yaml.safe_dump(
+        {"default_expiry_days": data.get("default_expiry_days", 90),
+         "entries": data.get("entries", [])},
+        allow_unicode=True, sort_keys=False)
+    atomic_write_text(_preapprove_ledger_path(), LEDGER_HEADER + body)
+
+
+def cmd_preapprove(args):
+    deny = _refuse_non_interactive()
+    if deny:
+        deny = deny.replace("approve", "preapprove")
+        print(json.dumps({"ok": False, "error": deny}, ensure_ascii=False))
+        return 1
+    ledger, err = _load_preapprove_ledger()
+    if ledger is None:
+        # 台账不存在时 add 需要可创建：初始化骨架（条目仍只能由 add 逐条写入）
+        if args.pre_cmd == "add":
+            ledger = {"default_expiry_days": 90, "entries": []}
+        else:
+            print(json.dumps({"ok": False, "error": err}, ensure_ascii=False))
+            return 1
+    entries = ledger.setdefault("entries", [])
+    if args.pre_cmd == "add":
+        if not str(args.id or "").strip():
+            print(json.dumps({"ok": False, "error": "--id 必填（台账条目引用名）"}, ensure_ascii=False))
+            return 1
+        eid = str(args.id).strip()
+        entry = {"id": eid,
+                 "profile": args.profile or "any",
+                 "mode": args.mode or "any",
+                 "slug_pattern": args.slug_pattern or "",
+                 "max_uses": int(args.max_uses or 0),
+                 "note": args.note or ""}
+        entries[:] = [e for e in entries if not (isinstance(e, dict) and e.get("id") == eid)]
+        entries.append(entry)
+        if not entry["note"]:
+            entry["note"] = "(无)"
+        if not entry["slug_pattern"]:
+            entry["slug_pattern"] = "(不限)"
+        days = int(args.expiry_days or ledger.get("default_expiry_days") or 90)
+        today = datetime.date.today()
+        entry["created_at"] = today.isoformat()
+        entry["expires_at"] = (today + datetime.timedelta(days=days)).isoformat()
+        entry["slug_pattern"] = "" if entry["slug_pattern"] == "(不限)" else entry["slug_pattern"]
+        _dump_preapprove_ledger(ledger)
+        print(json.dumps({"ok": True, "action": "add", "entry": entry,
+                          "ledger": os.path.relpath(_preapprove_ledger_path(), WS_ROOT)},
+                         ensure_ascii=False))
+        return 0
+    if args.pre_cmd == "remove":
+        eid = str(args.id or "").strip()
+        before = len(entries)
+        entries[:] = [e for e in entries if not (isinstance(e, dict) and e.get("id") == eid)]
+        if len(entries) == before:
+            print(json.dumps({"ok": False, "error": "台账中不存在 id=%s 的条目" % eid},
+                             ensure_ascii=False))
+            return 1
+        _dump_preapprove_ledger(ledger)
+        print(json.dumps({"ok": True, "action": "remove", "removed": eid}, ensure_ascii=False))
+        return 0
+    # list
+    print(json.dumps({"ok": True, "default_expiry_days": ledger.get("default_expiry_days", 90),
+                      "entries": entries}, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_record_review(args):
     task_dir = os.path.abspath(args.task_dir)
     raw = args.verdict_json
@@ -467,6 +715,22 @@ def cmd_record_review(args):
         "raw": verdict,
     }
     atomic_write_json(os.path.join(state_dir(task_dir), "REVIEW_VERDICT.json"), payload)
+    # EAL Step5.6：block 时按 (task_id, outcome) 记账反例（fail-open，绝不影响 record-review 本身）
+    if verdict.get("verdict") == "block":
+        try:
+            import subprocess
+            bc = verdict.get("block_category")
+            valid = ("recipe_premise_mismatch", "method_failed", "coding_bug",
+                     "visual_issue", "env_oom", "other")
+            reason = bc if bc in valid else "unknown"
+            learn = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ws_learn.py")
+            if os.path.isfile(learn):
+                subprocess.run([sys.executable, learn, "record-usage",
+                                "--task-dir", task_dir, "--outcome", "block",
+                                "--reason-code", reason],
+                               capture_output=True, text=True, timeout=120)
+        except Exception as e:
+            sys.stderr.write("[ws_gate] EAL record-usage fail-open: %s\n" % e)
     print(json.dumps({"ok": True, "verdict": payload["verdict"],
                       "scripts_sha256": payload["scripts_sha256"]}, ensure_ascii=False))
     return 0
@@ -544,7 +808,7 @@ def main():
     argv = sys.argv[1:]
     head = argv[0] if argv else ""
 
-    if head in ("approve", "record-review"):
+    if head in ("approve", "record-review", "preapprove"):
         ap = argparse.ArgumentParser(description="Workspace unified gate (v3.6)")
         sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -557,9 +821,25 @@ def main():
         pr.add_argument("--round", type=int, default=1)
         pr.add_argument("--verdict-json", required=True, help="JSON 字符串或 @file")
 
+        pp = sub.add_parser("preapprove", help="分级预授权台账维护（用户终端执行，Agent 禁改台账）")
+        psub = pp.add_subparsers(dest="pre_cmd", required=True)
+        p_add = psub.add_parser("add", help="新增/覆盖一条预授权")
+        p_add.add_argument("--id", required=True, help="条目引用名（契约 preapprove_ref 指向）")
+        p_add.add_argument("--profile", default="any", choices=["any", "engineering", "bioinfo"])
+        p_add.add_argument("--mode", default="any", choices=["any", "exploratory", "locked_skill"])
+        p_add.add_argument("--slug-pattern", default="", help="task_id 正则（空=不限）")
+        p_add.add_argument("--max-uses", type=int, default=0, help="最大可预授权任务数（0=不限）")
+        p_add.add_argument("--expiry-days", type=int, default=None, help="有效期天数（缺省=default_expiry_days）")
+        p_add.add_argument("--note", default="", help="备注（预授权范围说明）")
+        p_rm = psub.add_parser("remove", help="删除一条预授权")
+        p_rm.add_argument("--id", required=True)
+        psub.add_parser("list", help="列出全部预授权条目")
+
         args = ap.parse_args(argv)
         if args.cmd == "approve":
             return cmd_approve(args)
+        if args.cmd == "preapprove":
+            return cmd_preapprove(args)
         return cmd_record_review(args)
 
     # 主命令形态：ws_gate.py --task-dir <dir> [--profile ...] [--legacy] [--skip-review]

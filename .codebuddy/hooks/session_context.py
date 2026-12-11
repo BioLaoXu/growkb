@@ -78,6 +78,24 @@ def main():
         except Exception:
             pass
 
+        # EAL Step5.4：待审积压非零即显、双零静默（记忆 .staging 积压 + promote_ready 配方）
+        try:
+            n_stg = len(glob.glob(os.path.join(root, '.kb', 'memory', '.staging', '*.yaml')))
+            n_ready = 0
+            ledger_p = os.path.join(root, '.kb', '.eal_usage.json')
+            if os.path.isfile(ledger_p):
+                led = json.load(open(ledger_p, encoding='utf-8'))
+                if isinstance(led, dict):
+                    n_ready = sum(1 for v in (led.get('recipes') or {}).values()
+                                  if isinstance(v, dict) and v.get('status') == 'promote_ready')
+            if n_stg > 0 or n_ready > 0:
+                ctx += ('\n$$ EAL Status $$ Memory staging: %d | EAL promote-ready: %d —— '
+                        '待审记忆用 ws_memory.py promote/audit 处理；'
+                        'promote-ready 配方达 3 次复用可 ws_learn.py promote-skill 升华。'
+                        % (n_stg, n_ready))
+        except Exception:
+            pass
+
         emit({'continue': True,
               'hookSpecificOutput': {'hookEventName': 'SessionStart',
                                      'additionalContext': ctx}})

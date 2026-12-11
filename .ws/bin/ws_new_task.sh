@@ -136,6 +136,22 @@ else
   warn "未检测到 CODEBUDDY/ANTIGRAVITY 会话变量，跳过会话烙印"
 fi
 
+# EAL Step4：开局建议前置物化——advise 纯只读检索 Recipe/Skill/MEMEX，
+# 结果写 .ws_state/eal_advice.md 供只读 bio-scout 直接 Read 消费（fail-open，绝不阻塞建卡）。
+mkdir -p "$task_abs/.ws_state"
+if [[ -f "$WS_ROOT/.ws/bin/ws_learn.py" ]]; then
+  # advise 的 Markdown 走 stdout（写入 --out），JSON 元信息走 stderr
+  if eal_json=$(python3 "$WS_ROOT/.ws/bin/ws_learn.py" advise \
+        --product "${product:-global}" --query "$request" \
+        --out "$task_abs/.ws_state/eal_advice.md" 2>&1 >/dev/null); then
+    eal_n=$(echo "$eal_json" | grep -oE '"recipes": [0-9]+' | grep -oE '[0-9]+' || echo 0)
+    eal_m=$(echo "$eal_json" | grep -oE '"memories": [0-9]+' | grep -oE '[0-9]+' || echo 0)
+    info "EAL 开局建议：命中配方 ${eal_n:-0} 条 / 避坑记忆 ${eal_m:-0} 条 → .ws_state/eal_advice.md"
+  else
+    warn "EAL advise 失败（不影响建卡；可手动跑 ws_learn.py advise 补写 eal_advice.md）"
+  fi
+fi
+
 cat <<EOF
 
 [完成] ${parent_rel}/${task_dir}

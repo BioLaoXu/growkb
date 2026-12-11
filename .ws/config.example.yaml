@@ -28,6 +28,8 @@ org:
     - '(SP[0-9]{5,})'
     - '(XJYF-[A-Za-z0-9]+)'
     - '^[0-9]{8}_(.+)$'
+  sanitize_extra_patterns:               # EAL Step1：记忆/配方脱敏额外正则（批号/合同号主正则之外）
+    - '\bHT\d{4,}\b'
   report_title: "分析报告"
   report_lang: "zh-CN"
 
@@ -44,6 +46,11 @@ tools:
 kb:
   dir: ".kb"
   git_remote: ""                         # 默认留空：ws_kb.sh sync 只做本地 commit 并提示未配置远端，防误推他人仓库
+  scope_aliases:                         # EAL Step1：scope 归一化（add/search/list 时自动映射，消除同义碎片）
+    cuttag: "cut_tag"
+    cut-tag: "cut_tag"
+    workspace-harness: "harness"
+    data-report: "report"
 
 backup:
   dir: ".ws/backup"
