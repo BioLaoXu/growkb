@@ -40,7 +40,13 @@ def atomic_write_json(path, data):
 
 def _r_version():
     try:
-        r = subprocess.run(["Rscript", "--version"], capture_output=True,
+        # v3.7 Step2：Rscript 路径走统一配置（tools.rscript；fail-open 回落裸命令）
+        try:
+            import ws_config
+            rscript = ws_config.get("tools.rscript", default="Rscript") or "Rscript"
+        except Exception:
+            rscript = "Rscript"
+        r = subprocess.run([rscript, "--version"], capture_output=True,
                            text=True, timeout=15)
         return (r.stderr or r.stdout).strip().splitlines()[-1][:80]
     except Exception:
@@ -72,8 +78,14 @@ def capture(task_dir):
     env = {"python": sys.version.split()[0], "R": _r_version()}
     try:
         # v3.7 修复（BUG-5）：.kb 在工作空间根而非任务目录，任务目录下永远抓不到 HEAD
-        kb_dir = next((p for p in (os.path.join(WS_ROOT, ".kb"),
-                                   os.path.join(task_dir, ".kb"))
+        # v3.7 Step2：kb 目录名走统一配置（kb.dir）
+        try:
+            import ws_config
+            kb_rel = ws_config.get("kb.dir", default=".kb") or ".kb"
+        except Exception:
+            kb_rel = ".kb"
+        kb_dir = next((p for p in (os.path.join(WS_ROOT, kb_rel),
+                                   os.path.join(task_dir, kb_rel))
                        if os.path.isdir(p)), None)
         kb_head = None
         if kb_dir:

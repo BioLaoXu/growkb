@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 把一个任务的产物同步到生产目录的 Analysis/<日期>/，只做新增，绝不覆盖
+# 把一个任务的产物同步到生产目录（可选交付步骤；v3.7 起默认工作流止步于 workspace，
+# 仅需把交付归档回生产项目目录时才使用本脚本），只做新增，绝不覆盖
 #
 # 用法：
 #   ws_deliver.sh -T <task_rel_path>            # 预演（默认，只打印清单）
@@ -9,7 +10,8 @@
 # 规则：
 #   1. 只复制常规文件，输入软链一律跳过（避免把大文件 cp 进生产目录）
 #   2. 目标已存在同名文件时跳过（cp -n），不覆盖任何既有产物
-#   3. 执行成功后回填 .meta.yaml 的 deliverable.*，status 置 delivered，并重建索引
+#   3. 执行成功后经 ws_meta.py set-deliverable/patch 原子回填 .meta.yaml，status 置 delivered，并重建索引
+#   4. 目标子目录格式来自 paths.deliver_subdir_tpl（默认 Analysis/{date}）
 
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_lib.sh"
@@ -48,14 +50,18 @@ for line in open(sys.argv[2],encoding='utf-8'):
 
 source_dir="$(read_meta source_dir)"
 [[ -n "$source_dir" && "$source_dir" != "("* ]] || die ".meta.yaml 的 source_dir 无效（'$source_dir'），无法定位生产目录"
-[[ "$source_dir" == /data/Report/* ]] || die "source_dir 不在 /data/Report 下，拒绝同步：$source_dir"
+REPORT_ROOT="${WS_REPORT_ROOT:-/data/Report}"
+[[ "$source_dir" == "$REPORT_ROOT"/* ]] || die "source_dir 不在受控交付根（$REPORT_ROOT）下，拒绝同步：$source_dir"
 [[ -d "$source_dir" ]] || die "生产目录不存在（可能被清理）：$source_dir"
 
 task_name="$(basename "$task_abs")"
 [[ -n "$date_tag" ]] || date_tag="${task_name:0:8}"
 [[ "$date_tag" =~ ^[0-9]{8}$ ]] || die "日期标签必须是 8 位数字，如 20261026"
 
-dest="$source_dir/Analysis/$date_tag"
+# 子目录格式 paths.deliver_subdir_tpl（默认 Analysis/{date}；fail-open 回落）
+subdir_tpl="$(python3 "$WS_CONFIG_PY" get paths.deliver_subdir_tpl 2>/dev/null || true)"
+[[ -n "$subdir_tpl" ]] || subdir_tpl="Analysis/{date}"
+dest="$source_dir/${subdir_tpl//\{date\}/$date_tag}"
 
 # 待同步文件：常规文件，排除 .meta.yaml 与压缩包（交付包不同步进生产目录）
 #   软链（输入数据）自动排除
@@ -101,31 +107,14 @@ for f in "${files[@]}"; do
   fi
 done
 
-# 回填 .meta.yaml
-python3 - "$task_abs/.meta.yaml" "$dest" "$added" <<'PY'
-import re, sys
-from datetime import datetime
-
-path, dest, added = sys.argv[1], sys.argv[2], int(sys.argv[3])
-text = open(path, encoding='utf-8').read()
-now = datetime.now().strftime('%Y-%m-%d %H:%M')
-
-if re.search(r'^status:', text, re.M):
-    text = re.sub(r'^status:.*$', 'status: delivered', text, count=1, flags=re.M)
-else:
-    text += '\nstatus: delivered\n'
-
-if re.search(r'^deliverable:', text, re.M):
-    text = re.sub(r'^(\s*)synced_to:.*$', r'\1synced_to: %s' % dest, text, count=1, flags=re.M)
-    text = re.sub(r'^(\s*)synced_at:.*$', r'\1synced_at: %s' % now, text, count=1, flags=re.M)
-else:
-    text += '\ndeliverable:\n  synced_to: %s\n  synced_at: %s\n' % (dest, now)
-
-if re.search(r'^updated:', text, re.M):
-    text = re.sub(r'^updated:.*$', 'updated: %s' % datetime.now().strftime('%Y-%m-%d'), text, count=1, flags=re.M)
-
-open(path, 'w', encoding='utf-8').write(text)
-print('[INFO] .meta.yaml 已回填：status=delivered, synced_to=%s（新增 %d 个文件）' % (dest, added))
-PY
+# 回填 .meta.yaml（v3.7 Step2：原子化——经 ws_meta.py flock+rev 单行通道，禁内嵌正则直改）
+now="$(date '+%Y-%m-%d %H:%M')"
+python3 "$WS_ROOT/.ws/bin/ws_meta.py" set-deliverable "$task_abs" \
+  --synced-to "$dest" --synced-at "$now" >/dev/null \
+  || die "set-deliverable 回填失败"
+python3 "$WS_ROOT/.ws/bin/ws_meta.py" patch "$task_abs/.meta.yaml" \
+  --set "status=delivered" --set "updated=$(isodate)" >/dev/null \
+  || die "status 回填失败"
+info ".meta.yaml 已回填：status=delivered, synced_to=$dest（新增 $added 个文件）"
 
 bash "$WS_ROOT/.ws/bin/ws_index.sh"

@@ -53,7 +53,8 @@
       "title": "ControlTower",
       "properties": {
         "controltower.port": { "type": "number", "default": 8792, "description": "看板后端端口" },
-        "controltower.autoStartBackend": { "type": "boolean", "default": true, "description": "后端未运行时自动拉起 ws_board.sh" }
+        "controltower.autoStartBackend": { "type": "boolean", "default": true, "description": "后端未运行时自动拉起 ws_board.sh" },
+        "controltower.workspaceRoot": { "type": "string", "default": "", "description": "工作空间根目录兜底路径（仅在未打开工作区文件夹时使用；留空且无工作区则插件不激活）" }
       }
     }
   },

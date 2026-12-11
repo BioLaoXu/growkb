@@ -9,6 +9,22 @@ import glob
 import json
 import os
 import re
+import sys
+
+
+def _cfg(key, default):
+    """v3.7 Step2：读 .ws/config.yaml（fail-open：任何异常回默认值）。
+
+    hooks 目录相对 ws_config 位置：<root>/.codebuddy/hooks → <root>/.ws/bin。"""
+    try:
+        ws_bin = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.dirname(os.path.abspath(__file__)))), '.ws', 'bin')
+        if ws_bin not in sys.path:
+            sys.path.insert(0, ws_bin)
+        import ws_config as _wscfg
+        return _wscfg.get(key, default=default)
+    except Exception:
+        return default
 
 
 def project_root():
@@ -58,8 +74,15 @@ def _load_contract(task_dir):
         return {}
 
 
-def contract_summary_lines(task_dir, max_lines=30):
-    """生成活跃契约摘要行（≤ max_lines）。失败时返回已累积的行（fail-open）。"""
+def contract_summary_lines(task_dir, max_lines=None):
+    """生成活跃契约摘要行（≤ max_lines）。失败时返回已累积的行（fail-open）。
+
+    v3.7 Step2：max_lines 缺省取 config contract_summary_max_lines（默认 30）。"""
+    if max_lines is None:
+        try:
+            max_lines = int(_cfg('contract_summary_max_lines', 30) or 30)
+        except Exception:
+            max_lines = 30
     lines = []
     try:
         c = _load_contract(task_dir)

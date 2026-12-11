@@ -15,7 +15,8 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_lib.sh"
 
 KB="$WS_ROOT/.kb"
-REMOTE="git@github.com:BioLaoXu/growkb.git"
+# v3.7 Step2：远端来自 kb.git_remote（config.yaml 差量覆写；默认空=只本地 commit 防误推）
+REMOTE="$("${WS_PYTHON:-python3}" "$WS_CONFIG_PY" get kb.git_remote 2>/dev/null || true)"
 
 cmd="${1:-index}"; shift || true
 

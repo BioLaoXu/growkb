@@ -16,7 +16,7 @@
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_lib.sh"
 
-keep=10
+keep="${WS_BACKUP_KEEP:-10}"
 outdir=""
 while getopts ":k:o:h" opt; do
   case "$opt" in

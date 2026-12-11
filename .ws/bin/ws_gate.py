@@ -30,6 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ws_meta import scripts_fingerprint, parse_meta  # noqa: E402
 
 BIN_DIR = os.path.dirname(os.path.abspath(__file__))
+WS_ROOT = os.path.dirname(os.path.dirname(BIN_DIR))   # <ws>/.ws/bin → <ws>（工程卡外部产物双锚定用）
 EVIDENCE_KEY_RE = re.compile(r"\[([A-Za-z0-9._\-/]+)#([^\]]*)\]")
 TABLE_EXT = {".txt", ".tsv", ".csv"}
 FIGURE_EXT = {".png", ".pdf", ".svg"}
@@ -148,12 +149,20 @@ def check_contract(task_dir, profile):
                        "修订流程：ws_gate.py approve --revoke → 改契约 → 重跑 approve 重批。")
     outs = contract.get("expected_outputs") or []
     missing = []
+
+    def _nonempty(p):
+        return os.path.isfile(p) and os.path.getsize(p) > 0
+
     for rel in outs:
         fp = os.path.join(task_dir, str(rel))
+        if not _nonempty(fp):
+            # v3.7：工程卡契约的外部产物按工作空间根书写（.ws/... 等），补第二锚定；
+            # 两个锚都要求文件存在且非空，检查强度不减
+            alt = os.path.join(WS_ROOT, str(rel))
+            if _nonempty(alt):
+                fp = alt
         skip = fp + ".skip.txt" if not str(rel).endswith(".skip.txt") else fp
-        if os.path.isfile(fp) and os.path.getsize(fp) > 0:
-            continue
-        if os.path.isfile(skip):
+        if _nonempty(fp) or os.path.isfile(skip):
             continue
         missing.append(str(rel))
     if missing:
@@ -289,17 +298,26 @@ def check_evidence(task_dir, profile):
         return True, "无 report.md（跳过）"
     # v3.7 修复（BUG-6.4）：同名 basename 表不再静默覆盖——同时登记相对路径键，
     # 证据键可写 mouse/qc.summary.tsv 精确定位；裸 basename 命中多条时报错提示补子路径
+    # v3.7（Step0.1）：补登记去 results//tables/ 前缀的子路径键，使
+    # [rat/qc.tsv#rows=4] 与 [results/rat/qc.tsv#rows=4] 两种写法均可精确命中
     tables = {}
     for p in _result_tables(task_dir):
         rel = os.path.relpath(p, task_dir).replace(os.sep, "/")
         tables.setdefault(os.path.basename(p), []).append(p)
         tables.setdefault(rel, []).append(p)
+        stripped = re.sub(r"^(?:results|tables)/", "", rel)
+        if stripped != rel and stripped != os.path.basename(p):
+            tables.setdefault(stripped, []).append(p)  # 与 basename 同名时勿重复登记
     text = open(rp, encoding="utf-8", errors="replace").read()
     keys = EVIDENCE_KEY_RE.findall(text)
     fails = []
     for name, attrs in keys:
         base = os.path.basename(name)
-        cands = tables.get(name) or tables.get(base) or []
+        # v3.7 修复（Step0.1）：显式子路径（name != base）禁回退 basename——
+        # 防多物种同名表 results/mouse/qc.tsv vs results/rat/qc.tsv 静默错拿 walk 序第一张
+        cands = tables.get(name)
+        if not cands and name == base:
+            cands = tables.get(base) or []
         if not cands:
             fails.append("证据表不存在: %s" % name)
             continue

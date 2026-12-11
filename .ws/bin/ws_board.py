@@ -26,14 +26,23 @@ sys.path.insert(0, os.path.join(ROOT, '.codebuddy/hooks'))
 from ws_meta import scan, atomic_patch_meta, stamp_session
 from check_inbox import parse_card
 
-PORT = int(os.environ.get('WS_BOARD_PORT') or '8792')   # WS_BOARD_PORT 可起并行测试实例（如 8793）
+# v3.7 Step2：端口/超时走统一配置（env WS_BOARD_PORT 优先，可起并行测试实例如 8793）
+try:
+    import ws_config as _wscfg
+    PORT = int(os.environ.get('WS_BOARD_PORT')
+               or _wscfg.get('board.port', default=8792) or 8792)
+    _board_timeout = int(_wscfg.get('board.cmd_timeout_sec', default=600) or 600)
+except Exception:
+    PORT = int(os.environ.get('WS_BOARD_PORT') or '8792')
+    _board_timeout = 600
 BIND = '127.0.0.1'   # 2026-12-09 回滚：写接口无鉴权，不得暴露局域网（BUG-04）；如需直连须先加 Token
 INBOX = os.path.join(ROOT, '.inbox')
 TRASH = os.path.join(ROOT, '.trash')
 BOARD_LOG = os.path.join(os.environ.get('WS_TMP_ROOT', '/data/tmp'), 'ws_board.log')   # 与 ws_board.sh 的日志重定向同源
 
 def run(args):
-    r = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, timeout=600)
+    r = subprocess.run(args, cwd=ROOT, capture_output=True, text=True,
+                       timeout=_board_timeout)
     tail = (r.stdout + '\n' + r.stderr).strip().splitlines()[-6:]
     return r.returncode, '\n'.join(tail)
 

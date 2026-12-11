@@ -5,6 +5,19 @@
 WS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 export WS_ROOT
 
+# v3.7 Step2：统一配置中心引导（env > .ws/config.yaml > 内建默认；fail-open）
+# export-env 不覆写已存在的环境变量，重复 source 安全
+WS_CONFIG_PY="$WS_ROOT/.ws/bin/ws_config.py"
+if command -v "${WS_PYTHON:-python3}" >/dev/null 2>&1 && [[ -f "$WS_CONFIG_PY" ]]; then
+  eval "$("${WS_PYTHON:-python3}" "$WS_CONFIG_PY" export-env 2>/dev/null)" || true
+fi
+WS_REPORT_ROOT="${WS_REPORT_ROOT:-/data/Report}"
+# tools.python 绝对路径前置到 PATH：全仓裸 python3 调用统一解析到配置解释器（防 PATH 干扰）
+if [[ -n "${WS_PYTHON:-}" && -x "$WS_PYTHON" ]]; then
+  _py_bin_dir="$(dirname "$WS_PYTHON")"
+  case ":$PATH:" in *":$_py_bin_dir:"*) ;; *) export PATH="$_py_bin_dir:$PATH" ;; esac
+fi
+
 TEMPLATE_DIR="$WS_ROOT/.ws/templates"
 PROJECTS_DIR="$WS_ROOT/projects"
 SCRATCH_DIR="$WS_ROOT/scratch"
@@ -32,14 +45,33 @@ validate_slug() {
     || die "任务 slug '$s' 必须为小写（用 - 连接单词，如 peak-anno）"
 }
 
-# 由 产品/年份/项目目录名 推导生产目录（<p>_project_<y> 或 <p>_<y> 两种命名都兼容）
+# 由 产品/年份/项目目录名 推导生产目录（模板顺序来自 org.product_dir_templates，v3.7 Step2）
+_product_templates() {
+  local product="$1" year="$2" tpls=""
+  if command -v "${WS_PYTHON:-python3}" >/dev/null 2>&1 && [[ -f "$WS_CONFIG_PY" ]]; then
+    tpls="$("${WS_PYTHON:-python3}" "$WS_CONFIG_PY" get org.product_dir_templates 2>/dev/null \
+      | "${WS_PYTHON:-python3}" -c 'import json,sys
+try:
+    for t in json.load(sys.stdin):
+        print(t.replace("{product}", sys.argv[1]).replace("{year}", sys.argv[2]))
+except Exception:
+    pass' "$product" "$year" 2>/dev/null)"
+  fi
+  if [[ -z "$tpls" ]]; then
+    printf '%s\n' "${product}_project_${year}" "${product}_${year}"   # fail-open 兜底
+  else
+    printf '%s\n' "$tpls"
+  fi
+}
+
 resolve_source() {
   local product="$1" year="$2" site="$3"
-  local base="/data/Report"
-  local cand
-  for cand in "${product}_project_${year}" "${product}_${year}"; do
-    [[ -d "$base/$cand/$site" ]] && { printf '%s\n' "$base/$cand/$site"; return 0; }
-  done
+  local base="${WS_REPORT_ROOT:-/data/Report}"
+  local t
+  while IFS= read -r t; do
+    [[ -z "$t" ]] && continue
+    [[ -d "$base/$t/$site" ]] && { printf '%s\n' "$base/$t/$site"; return 0; }
+  done < <(_product_templates "$product" "$year")
   return 1
 }
 
@@ -67,15 +99,28 @@ link_if_absent() {
 }
 
 # 从生产项目目录名提取合同主编号（用于跨物种/跨批次聚合）
-# demo_batch_mouse       -> demo_batch
-# demo_batch_mouse_B1    -> demo_batch
-# 20260921_demo_batch_SP -> demo_batch_SP
-# 20261019_demo_batch_atac -> demo_batch_atac
+# 正则顺序来自 org.contract_extract_patterns（须 bash ERE 兼容；v3.7 Step2 参数化）
+_contract_patterns() {
+  if command -v "${WS_PYTHON:-python3}" >/dev/null 2>&1 && [[ -f "$WS_CONFIG_PY" ]]; then
+    "${WS_PYTHON:-python3}" "$WS_CONFIG_PY" get org.contract_extract_patterns 2>/dev/null \
+      | "${WS_PYTHON:-python3}" -c 'import json,sys
+try:
+    for p in json.load(sys.stdin):
+        print(p)
+except Exception:
+    pass' 2>/dev/null && return 0
+  fi
+  printf '%s\n' '(SP[0-9]{5,})' '(XJYF-[A-Za-z0-9]+)' '^[0-9]{8}_(.+)$'  # fail-open 兜底
+}
+
 derive_contract() {
-  local site="$1"
-  if [[ "$site" =~ (SP[0-9]{5,}) ]];      then printf '%s\n' "${BASH_REMATCH[1]}"; return 0; fi
-  if [[ "$site" =~ (XJYF-[A-Za-z0-9]+) ]]; then printf '%s\n' "${BASH_REMATCH[1]}"; return 0; fi
-  if [[ "$site" =~ ^[0-9]{8}_(.+)$ ]];     then printf '%s\n' "${BASH_REMATCH[1]}"; return 0; fi
+  local site="$1" pat
+  while IFS= read -r pat; do
+    [[ -z "$pat" ]] && continue
+    if [[ "$site" =~ $pat ]] && [[ -n "${BASH_REMATCH[1]:-}" ]]; then
+      printf '%s\n' "${BASH_REMATCH[1]}"; return 0
+    fi
+  done < <(_contract_patterns)
   local first="${site%%_*}"
   if [[ "$first" =~ ^[0-9]{6,}$ ]];        then printf '%s\n' "$first"; return 0; fi
   printf '%s\n' "$site"

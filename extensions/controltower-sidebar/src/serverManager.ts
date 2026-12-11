@@ -5,7 +5,12 @@ import * as fs from 'fs';
 import { spawn, ChildProcess } from 'child_process';
 import { BoardClient } from './backendClient';
 
-const WS_ROOT = '/data/Agent/xufa/workspace';   // extensionKind=workspace，与工作空间同机
+/** v3.7 Step2：工作空间根解析——workspaceFolders > controltower.workspaceRoot 设置；返回空串表示不可定位。 */
+export function resolveWsRoot(): string {
+  return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath
+    || vscode.workspace.getConfiguration('controltower').get<string>('workspaceRoot', '')
+    || '';
+}
 
 export class ServerManager {
   private client: BoardClient;
@@ -54,7 +59,7 @@ export class ServerManager {
   }
 
   private async startBackend(): Promise<boolean> {
-    const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || WS_ROOT;
+    const wsRoot = resolveWsRoot();
     const script = wsRoot + '/.ws/bin/ws_board.sh';
     if (!fs.existsSync(script)) {
       // SB-02：脚本不存在立即失败并给出可执行诊断，不再空等 10 秒
@@ -93,7 +98,11 @@ export class ServerManager {
   }
 
   async restart(): Promise<void> {
-    const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || WS_ROOT;
+    const wsRoot = resolveWsRoot();
+    if (!wsRoot) {
+      vscode.window.showErrorMessage('ControlTower：无法定位工作空间根目录（未打开工作区文件夹且未设置 controltower.workspaceRoot）');
+      return;
+    }
     await new Promise<void>((resolve) => {
       const child = spawn('bash', [wsRoot + '/.ws/bin/ws_board.sh', 'restart'], { cwd: wsRoot, detached: true, stdio: 'ignore' });
       child.on('exit', () => resolve());

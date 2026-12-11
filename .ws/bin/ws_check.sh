@@ -25,8 +25,8 @@ try:
 except Exception:
     parse_meta = None
 LISTS = {'methods', 'input', 'output', 'scripts'}
-REPORT = "/data/Report"
-SIZE_WARN_GB = 2.0
+REPORT = os.environ.get('WS_REPORT_ROOT', '/data/Report')
+SIZE_WARN_GB = float(os.environ.get('WS_PROJECT_WARN_GB', '2.0'))
 
 
 def parse(path):

@@ -12,7 +12,7 @@
 #       一键交接：打包 → scp → 远端解包部署 → 远端验证（需 SSH 免密）
 #
 # 路径绑定说明：管理脚本零绝对路径；仅 .source / input.* 软链与 META 的 source_dir
-# 指向生产数据（默认 /data/Report），跨机器且生产数据根变化时用 --remap 重映射。
+# 指向生产数据（默认取 .ws/config.yaml paths.report_root，内建回落 /data/Report），跨机器且生产数据根变化时用 --remap 重映射。
 
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_lib.sh"

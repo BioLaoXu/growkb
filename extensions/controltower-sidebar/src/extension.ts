@@ -1,12 +1,10 @@
 /** ControlTower 侧边栏插件入口 v0.2.0：侧边栏快捷入口 + 编辑区宽屏看板 + 会话桥。
  *  运行位置：远端 Extension Host（extensionKind: workspace），与 ws_board.py 同机 127.0.0.1 直连。 */
 import * as vscode from 'vscode';
-import { ServerManager } from './serverManager';
+import { ServerManager, resolveWsRoot } from './serverManager';
 import { BoardViewProvider } from './boardViewProvider';
 import { BoardPanel } from './boardPanel';
 import { SessionBridge } from './sessionBridge';
-
-const WS_ROOT = '/data/Agent/xufa/workspace';
 
 export function activate(context: vscode.ExtensionContext): void {
   const cfg = vscode.workspace.getConfiguration('controltower');
@@ -16,7 +14,11 @@ export function activate(context: vscode.ExtensionContext): void {
   const out = vscode.window.createOutputChannel('ControlTower');
   const server = new ServerManager(port, autoStart, out);
   const bridge = new SessionBridge(out);
-  const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || WS_ROOT;
+  const wsRoot = resolveWsRoot();
+  if (!wsRoot) {
+    vscode.window.showErrorMessage('ControlTower：无法定位工作空间根目录（未打开工作区文件夹且未设置 controltower.workspaceRoot），插件不激活');
+    return;
+  }
   const boardDir = wsRoot + '/.ws/board';
   const panel = new BoardPanel(server, bridge, out, boardDir);
 

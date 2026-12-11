@@ -204,5 +204,34 @@ harness:
 1. **Git 忽略策略**：`.ws/config.yaml` 进入 `.gitignore`，只把 `.ws/config.example.yaml` 纳入 Git；本机差异通过 `ws_init.sh` 初始化——是否确认？
 2. **组织命名兼容面**：除 `SP20\d{9}`、`9\d{10}`、`XJYF-*` 外，你当前或合作方还有没有其他批次号/合同号格式（例如纯数字或课题缩写）？可一并列进 `org.contract_extract_patterns`。
 3. **`kb.git_remote` 默认安全值**：`.ws/config.example.yaml` 中建议将 `kb.git_remote` 默认设为 `""`（空值时 `ws_kb.sh sync` 只本地 commit 并提示尚未配置远端仓库），本机 `.ws/config.yaml` 再保留你自己的 `growkb.git`，避免别人拷贝后误推你的仓库。
-4. **`ws_deliver.sh` 旧文件名兼容顺手清理**：检查到 [ws_deliver.sh#L35-L66](file:///data/Agent/xufa/workspace/.ws/bin/ws_deliver.sh#L35-L66) 仍在读旧大写 `META.yaml`（且未排除 `.ws_state/`、`contract.yaml`、`plan.md`），建议在配置化重构时顺手统一为 `.meta.yaml` + v3.6 排除清单。
+4. **`ws_deliver.sh` 回填原子化清理**：`1f01cb0` 已将 [ws_deliver.sh#L35-L66](file:///data/Agent/xufa/workspace/.ws/bin/ws_deliver.sh#L35-L66) 切换为 `.meta.yaml` 与 v3.6 排除清单，目前仅剩第 [104-128 行](file:///data/Agent/xufa/workspace/.ws/bin/ws_deliver.sh#L104-L128) 仍用内嵌 Python 正则直改 `.meta.yaml`，将在下方 Step 2 改造该脚本配置化时一并切换为 `ws_meta.py set-deliverable --synced-to` + `ws_meta.py patch --set status=delivered`。
 5. **ControlTower 插件配置同步**：将 `extensions/controltower-sidebar/src/{extension,serverManager,boardHost}.ts` 里写死的 `/data/Agent/xufa/workspace` 彻底移除，改为优先当前打开的 `workspaceFolders[0]` + 兜底读取 VS Code 设置 `controltower.workspaceRoot` + 读取 `.ws/config.yaml` 的端口/日志路径，做到零硬编码即可打包 `.vsix` 给他人安装。
+
+---
+
+## 五、v3.7 推荐施工先后顺序（含 v3.6 遗留 4 项微调）
+
+> 目标：**先垫安全回归护栏并修掉跨物种小坑，再铺统一配置底层，最后批量去硬编码与顺手收口**，避免大改期间把已签收的 v3.6 门禁改坏。
+
+### Step 0 · 先修 3 行微瑕疵 + 建回归护栏（不动配置架构，最快可独立提交）
+1. **修复 `ws_gate.py` `check_evidence()` 子路径匹配微瑕疵（[ws_gate.py#L290-L315](file:///data/Agent/xufa/workspace/.ws/bin/ws_gate.py#L290-L315)）**：
+   - 对 `results/` 下表格同时登记完整相对路径键与去前缀键 `rel[len("results/"):]`（使 `[rat/qc.tsv#rows=4]` 与 `[results/rat/qc.tsv#rows=4]` 均可精确命中）；
+   - 当 `name != base`（报告显式指定了子路径）时**禁止回退 `tables.get(base)`**，彻底杜绝多物种同名表（`results/mouse/qc.tsv` vs `results/rat/qc.tsv`）错拿张冠李戴。
+2. **固化一键回归测试 `.ws/tests/test_harness_v36.py`**：
+   - 纯 `/tmp` 夹具、零改动 `projects/`；
+   - 覆盖 `G-01`~`G-14`、`R-01`~`R-08` 与新增的多物种 `[rat/qc.tsv#rows=4]` 正反例；
+   - 跑通全绿作为后续 v3.7 配置化重构的底线保护网。
+
+### Step 1 · 核对第四节决策后，落地核心配置中心
+1. 新增 `.ws/config.example.yaml`（入 Git）并将 `.ws/config.yaml` 加入 `.gitignore`；
+2. 实现 `.ws/bin/ws_config.py`（纯标准库兜底 + 优先 PyYAML；同时提供 Python `load_config()`/`get()` 与 CLI `get`/`export-env` 供 Bash 复用）；
+3. 严格贯彻 4 级优先级：`CLI 显式参数 > 环境变量 (WS_*) > .ws/config.yaml > 内置默认`，缺 `.ws/config.yaml` 时 fail-open。
+
+### Step 2 · 全仓脚本/扩展去硬编码 + 顺手带走 2 项微调
+1. 按类别 1~7 改造 `_lib.sh`、`ws_check.sh`、`ws_new_project.sh`、`ws_kb.sh`、`ws_board.py`/`ws_board.sh`、`ws_session_index.py`、`ws_session_map.py`、`ws_manifest.py`、`ws_loop_guard.py`、`ws_pack.sh`、`ws_backup.sh` 与 ControlTower 扩展，消除个人路径、`/data/Report`、`growkb.git` 与组织正则硬编码；
+2. **顺手带走微调 A（`ws_meta.py` `.meta.rev` 迁移继承）**：在改造 [ws_meta.py#L241-L256](file:///data/Agent/xufa/workspace/.ws/bin/ws_meta.py#L241-L256) 读取 `min_seal_grade` 等配置项时，补充若 `.ws_state/.meta.rev` 尚不存在但任务根旧 `.meta.rev` 存在，则继承根目录版本号，防止老任务新建 `.ws_state/` 后乐观锁计数归零；
+3. **顺手带走微调 B（`ws_deliver.sh` 回填原子化）**：在改造 [ws_deliver.sh#L51-L128](file:///data/Agent/xufa/workspace/.ws/bin/ws_deliver.sh#L51-L128) 去硬编码 `/data/Report/*` 与 `Analysis/{date}` 时，把内嵌 Python 正则直改 `.meta.yaml` 替换为调用 `ws_meta.py set-deliverable --synced-to` + `ws_meta.py patch --set status=delivered`。
+
+### Step 3 · 移植初始化向导 + 全量回归交验
+1. 新增 `.ws/bin/ws_init.sh`（一键从示例模板初始化本机 `.ws/config.yaml`、`.codebuddy/settings.json`、`.codebuddy/agents.config.yaml`）；
+2. 运行 `python3 .ws/tests/test_harness_v36.py` + 配置覆盖正反例（如临时 `WS_REPORT_ROOT` / `WS_BOARD_PORT` 覆盖）+ `ws_check.sh` + `ws_board.py --self-test` + `G-01` 封存 4 内核 `0` 字节改动核验后提交交验。

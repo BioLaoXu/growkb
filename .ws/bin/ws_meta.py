@@ -11,11 +11,22 @@ import os
 import re
 import json
 import glob
+import sys
 import datetime
 from typing import Any, Dict, List  # noqa: E402
 
 LISTS = ('methods', 'input', 'output', 'scripts')
 STATUS_ORDER = {'wip': 0, 'blocked': 1, 'planned': 2, 'done': 3, 'delivered': 4}
+
+
+def _cfg_get(key, default=None):
+    """v3.7 Step2：统一配置读取（fail-open——ws_config 缺失/异常时回落 default）。"""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import ws_config
+        return ws_config.get(key, default=default)
+    except Exception:
+        return default
 
 try:
     import yaml
@@ -255,6 +266,15 @@ def atomic_patch_meta(task_meta_path, updates, expected_rev=None):
                     cur_rev = int(open(rev_path).read().strip())
                 except Exception:
                     cur_rev = 0
+            elif lock_base != tdir:
+                # v3.7（Step2 微调 A）：.ws_state/.meta.rev 尚不存在但任务根旧 .meta.rev
+                # 存在 → 继承旧计数，防止老任务新建 .ws_state/ 后乐观锁归零
+                legacy_rev = os.path.join(tdir, '.meta.rev')
+                if os.path.exists(legacy_rev):
+                    try:
+                        cur_rev = int(open(legacy_rev).read().strip())
+                    except Exception:
+                        cur_rev = 0
             if expected_rev is not None and expected_rev != cur_rev:
                 return {'ok': False, 'rev': cur_rev,
                         'error': 'rev 不一致（磁盘=%d，预期=%d），拒绝覆写' % (cur_rev, expected_rev)}
@@ -338,8 +358,8 @@ def find_gate_receipt(task_dir):
     return None, None
 
 
-def set_deliverable(task_dir, packed=None, synced_to=None):
-    """v3.6：并发安全更新嵌套 deliverable.packed / deliverable.synced_to
+def set_deliverable(task_dir, packed=None, synced_to=None, synced_at=None):
+    """v3.6：并发安全更新嵌套 deliverable.packed / deliverable.synced_to / synced_at
     （atomic_patch_meta 仅支持顶层键，此处读-并-改-整块原子写回）。"""
     mp = os.path.join(task_dir, '.meta.yaml')
     if not os.path.isfile(mp):
@@ -351,6 +371,8 @@ def set_deliverable(task_dir, packed=None, synced_to=None):
         deliver['packed'] = packed
     if synced_to is not None:
         deliver['synced_to'] = synced_to
+    if synced_at is not None:
+        deliver['synced_at'] = synced_at
     r = atomic_patch_meta(mp, {'deliverable': deliver})
     if r.get('ok'):
         r['deliverable'] = deliver
@@ -393,15 +415,22 @@ def stamp_session(task_dir, sid=None, date=None):
     单行写入（atomic_patch_meta 会 str() 化），保证 seal 侧能继续解析追加。
     """
     host = 'codebuddy'
+    session_envs = _cfg_get('host.session_env_vars',
+                            ['CODEBUDDY_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID'])
+    if not isinstance(session_envs, list) or not session_envs:
+        session_envs = ['CODEBUDDY_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID']
     if not sid:
-        sid = os.environ.get('CODEBUDDY_SESSION_ID')
-    if not sid and os.environ.get('ANTIGRAVITY_CONVERSATION_ID'):
-        # BUG-14：Antigravity 环境兼容（仅烙印记录层；其会话存储索引待格式确认后立项）
-        sid = os.environ['ANTIGRAVITY_CONVERSATION_ID']
-        host = 'antigravity'
+        for env_name in session_envs:
+            v = os.environ.get(str(env_name))
+            if v:
+                sid = v
+                if 'ANTIGRAVITY' in str(env_name):
+                    # BUG-14：Antigravity 环境兼容（仅烙印记录层；其会话存储索引待格式确认后立项）
+                    host = 'antigravity'
+                break
     if not sid:
         return {'ok': False, 'skipped': True,
-                'reason': '未提供会话 ID 且环境无 CODEBUDDY/ANTIGRAVITY 会话变量'}
+                'reason': '未提供会话 ID 且环境无宿主会话变量（host.session_env_vars）'}
     mp = os.path.join(task_dir, '.meta.yaml')
     if not os.path.isfile(mp):
         return {'ok': False, 'error': '任务卡不存在：%s' % mp}
@@ -444,22 +473,26 @@ def seal_task(task_dir, grade=None, no_memory=False, force_reason=None):
             return {'ok': False,
                     'error': ('收尾门禁：scripts/ 指纹与门禁回执不一致（审后偷改拦截，'
                               '回执缺指纹同样拒绝）。修改脚本后必须重跑 ws_gate.py 重新签发回执。')}
-    # grade：缺省取回执 gate_score；显式传入必须 >=0.8
+    # grade：缺省取回执 gate_score；显式传入必须 >= harness.min_seal_grade（v3.7 Step2 配置化）
+    try:
+        min_grade = float(_cfg_get('harness.min_seal_grade', 0.8))
+    except Exception:
+        min_grade = 0.8
     if grade is not None:
         try:
             score = float(grade)
         except Exception:
             return {'ok': False, 'error': 'grade 非数值：%r' % (grade,)}
-        if score < 0.8:
-            return {'ok': False, 'error': '评分协议：grade <0.8，不封印'}
+        if score < min_grade:
+            return {'ok': False, 'error': '评分协议：grade <%.1f，不封印' % min_grade}
     elif receipt:
         try:
             score = float(receipt.get('gate_score') or 0.0)
         except Exception:
             score = 0.0
-        if score < 0.8:
+        if score < min_grade:
             return {'ok': False,
-                    'error': '收尾门禁：回执 gate_score=%.2f <0.8，拒绝封印' % score}
+                    'error': '收尾门禁：回执 gate_score=%.2f <%.1f，拒绝封印' % (score, min_grade)}
     else:
         score = 0.0
     updates = {'status': 'done', 'grade': round(score, 2), 'kb_snapshot': kb_snapshot()}
@@ -477,11 +510,16 @@ def seal_task(task_dir, grade=None, no_memory=False, force_reason=None):
         return r
     # 会话烙印（前向溯源）：封印时把当次会话 ID 写入 sessions 字段（BUG-14：兼容 Antigravity）
     sess_stamp = None
-    sid = os.environ.get('CODEBUDDY_SESSION_ID')
+    sid = None
     host = 'codebuddy'
-    if not sid and os.environ.get('ANTIGRAVITY_CONVERSATION_ID'):
-        sid = os.environ['ANTIGRAVITY_CONVERSATION_ID']
-        host = 'antigravity'
+    for _env in _cfg_get('host.session_env_vars',
+                         ['CODEBUDDY_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID']):
+        _v = os.environ.get(str(_env))
+        if _v:
+            sid = _v
+            if 'ANTIGRAVITY' in str(_env):
+                host = 'antigravity'
+            break
     if sid:
         mp = os.path.join(task_dir, '.meta.yaml')
         prev = _read_sessions(mp)
@@ -581,10 +619,11 @@ if __name__ == '__main__':
     sl.add_argument('--force-reason', default=None,
                     help='人工批准豁免原因（跳过回执/指纹校验，原因记入 notes 留痕）')
     sl.add_argument('--no-memory', action='store_true', help='申报本任务确无新经验（跳过提炼警告）')
-    sd = sub.add_parser('set-deliverable', help='并发安全更新嵌套 deliverable.packed / synced_to')
+    sd = sub.add_parser('set-deliverable', help='并发安全更新嵌套 deliverable.packed / synced_to / synced_at')
     sd.add_argument('task')
     sd.add_argument('--packed', default=None, help='交付包相对路径')
     sd.add_argument('--synced-to', default=None, help='已同步的生产目录路径')
+    sd.add_argument('--synced-at', default=None, help='同步时间（YYYY-MM-DD HH:MM）')
     sp = sub.add_parser('stage-prompt', help='回显指定状态的阶段 SOP')
     sp.add_argument('status')
     st = sub.add_parser('stamp-session', help='把会话 ID 烙进任务卡 sessions 字段（前向溯源）')
@@ -607,7 +646,8 @@ if __name__ == '__main__':
         print(json.dumps(r, ensure_ascii=False))
     elif a.cmd == 'set-deliverable':
         t = os.path.join(ROOT, a.task) if not os.path.isabs(a.task) else a.task
-        print(json.dumps(set_deliverable(t, a.packed, a.synced_to), ensure_ascii=False))
+        print(json.dumps(set_deliverable(t, a.packed, a.synced_to, a.synced_at),
+                         ensure_ascii=False))
     elif a.cmd == 'stage-prompt':
         print(load_stage_prompt(ROOT, a.status) or '（无对应阶段 SOP）')
     elif a.cmd == 'stamp-session':

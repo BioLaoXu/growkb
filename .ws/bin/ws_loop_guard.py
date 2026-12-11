@@ -19,7 +19,14 @@ import os
 import re
 import sys
 
-WS_TMP_ROOT = os.environ.get("WS_TMP_ROOT", "/data/tmp")   # 临时根目录单一参数（默认 /data/tmp，禁写根分区 /tmp）
+# v3.7 Step2：临时根目录单一参数（env > 配置 paths.tmp_root > /data/tmp，禁写根分区 /tmp）
+try:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import ws_config as _cfg
+    WS_TMP_ROOT = os.environ.get("WS_TMP_ROOT") or _cfg.get("paths.tmp_root",
+                                                            default="/data/tmp")
+except Exception:
+    WS_TMP_ROOT = os.environ.get("WS_TMP_ROOT", "/data/tmp")
 
 BASH_TOOLS = {"bash", "execute_bash", "execute_command", "run_command"}
 WRITE_TOOLS = {"write_to_file", "edit_file", "replace_in_file", "write", "edit"}

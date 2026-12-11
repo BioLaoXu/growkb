@@ -29,6 +29,8 @@ attachments/
 .vscode/
 .codebuddy/settings.json
 .codebuddy/agents.model_state.json
+# 本机差量配置覆写（模板 .ws/config.example.yaml 入库，本机值不入库）
+.ws/config.yaml
 *.doc
 *.docx
 

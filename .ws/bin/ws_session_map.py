@@ -22,8 +22,16 @@ import argparse, glob, json, os, re, sys, time
 
 WS_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CACHE = os.path.join(WS_ROOT, '.ws', 'session_map.json')
-HIST_GLOB = os.path.expanduser(
-    '~/.local/share/CodeBuddyExtension/Data/*/CodeBuddyIDE/*/history/*')
+# v3.7 Step2：IDE 历史根接配置（host.ide_history_globs 首项；fail-open 回落内建默认）
+try:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import ws_config as _wscfg
+    _hist_globs = _wscfg.get('host.ide_history_globs', default=None) or \
+        ['~/.local/share/CodeBuddyExtension/Data/*/CodeBuddyIDE/*/history/*']
+    HIST_GLOB = os.path.expanduser(_hist_globs[0])
+except Exception:
+    HIST_GLOB = os.path.expanduser(
+        '~/.local/share/CodeBuddyExtension/Data/*/CodeBuddyIDE/*/history/*')
 WS_PREFIX = os.path.realpath(WS_ROOT)
 TASK_RE = re.compile(
     re.escape(WS_PREFIX) +

@@ -48,7 +48,7 @@ else
   if source_dir="$(resolve_source "$product" "${year:-}" "$site")"; then
     info "自动匹配生产目录：$source_dir"
   else
-    warn "未在 /data/Report 下推导到 ${product} 项目的 ${site}；可用 -f <路径> 显式指定，或稍后手工补 .source 软链。"
+    warn "未在 $WS_REPORT_ROOT 下推导到 ${product} 项目的 ${site}；可用 -f <路径> 显式指定，或稍后手工补 .source 软链。"
     source_dir=""
   fi
 fi

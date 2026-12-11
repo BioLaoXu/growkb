@@ -1,0 +1,74 @@
+# Workspace 统一环境与组织配置模板（v3.7 Step1 · 入 Git）
+#
+# 用法：复制为 .ws/config.yaml 后按本机修改；.ws/config.yaml 已加入 .gitignore 不入库，
+#       支持只写差量覆写字段（未写字段自动继承下方默认值）。
+# 优先级（高→低）：CLI 显式参数 > 环境变量 (WS_*) > .ws/config.yaml > 本文件/代码内建默认。
+# 加载层：python3 .ws/bin/ws_config.py（缺 .ws/config.yaml 时 fail-open 回落默认，不报错）。
+schema_version: 1
+
+paths:
+  report_root: "/data/Report"            # 生产交付根目录（换机器/换团队按实际修改）
+  rawdata_root: "/data/rawdata"          # 原始测序数据只读根目录
+  database_root: "/data/database"        # 公共参考库只读根目录
+  tmp_root: "/data/tmp"                  # 临时与日志根目录（优先级低于环境变量 WS_TMP_ROOT）
+  deliver_subdir_tpl: "Analysis/{date}"  # 可选交付（ws_deliver.sh -y）写入生产目录的子路径格式；默认工作流止步于 workspace
+  readonly_prefixes:                     # 受控目录：Agent 读自由；写/删必须先咨询用户（经 ws_deliver.sh -y、建库脚本等显式批准流程）
+    - "/data/Report"
+    - "/data/rawdata"
+    - "/data/database"
+
+org:
+  preset: "enterprise_batch"             # enterprise_batch | academic_lab | custom
+  product_dir_templates:                 # resolve_source() 查找生产目录的模板顺序
+    - "{product}_project_{year}"
+    - "{product}_{year}"
+  batch_id_regex: '(?<![A-Za-z0-9])(SP20\d{9})(?![0-9])'
+  contract_id_regex: '(?<![0-9])(9\d{10})(?![0-9])'
+  contract_extract_patterns:             # derive_contract() 提取合同号/课题号正则顺序
+    - '(SP[0-9]{5,})'
+    - '(XJYF-[A-Za-z0-9]+)'
+    - '^[0-9]{8}_(.+)$'
+  report_title: "分析报告"
+  report_lang: "zh-CN"
+
+board:
+  host: "127.0.0.1"
+  port: 8792                             # 多人同机部署时务必各自修改或设 WS_BOARD_PORT
+  cmd_timeout_sec: 600
+
+tools:
+  python: "python3"                      # 解释器命令；本机需绝对路径时在 config.yaml 覆写（如 /data/softwares/anaconda3/bin/python3，防 PATH 环境干扰）
+  rscript: "Rscript"                     # 同上（如 /usr/local/bin/Rscript）
+  archive_format: "tar.gz"               # tar.gz | zip
+
+kb:
+  dir: ".kb"
+  git_remote: ""                         # 默认留空：ws_kb.sh sync 只做本地 commit 并提示未配置远端，防误推他人仓库
+
+backup:
+  dir: ".ws/backup"
+  keep: 10
+
+host:
+  ide_type: "codebuddy"                  # codebuddy | antigravity | vscode
+  project_dir_env: "CODEBUDDY_PROJECT_DIR"
+  session_env_vars:                      # 宿主会话 ID 环境变量（烙印用，按序取第一个非空）
+    - "CODEBUDDY_SESSION_ID"
+    - "ANTIGRAVITY_CONVERSATION_ID"
+  session_jsonl_globs:                   # 会话正本扫描路径
+    - "~/.codebuddy/projects/*/*.jsonl"
+  ide_history_globs:                     # IDE 展示层历史扫描路径
+    - "~/.local/share/CodeBuddyExtension/Data/*/CodeBuddyIDE/*/history/*"
+  user_agents_dir: "~/.codebuddy/agents"
+  session_scan_max_mb: 64
+
+harness:
+  max_task_size_mb: 200                  # 单任务产出上限
+  project_size_warn_gb: 2.0              # 项目体积告警阈值
+  min_seal_grade: 0.8                    # 封印最低门禁分
+  loop_guard_max_failures: 3             # 连续失败熔断阈值
+  loop_guard_max_script_edits: 4         # 同脚本连续返工熔断阈值
+  contract_summary_max_lines: 30         # 契约摘要注入行数上限
+  model_check_stale_days: 7              # 模型候选巡检过期天数
+  gate_sub_timeout_sec: 120              # ws_gate 子检查器超时
+  debug_hooks: false                     # Hook 调试开关（KB_HOOK_DEBUG）

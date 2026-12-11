@@ -15,7 +15,7 @@
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_lib.sh"
 
-task_rel=""; proj_rel=""; batches=""; fmt="tar.gz"; outdir=""
+task_rel=""; proj_rel=""; batches=""; fmt="${WS_PACK_FORMAT:-tar.gz}"; outdir=""
 
 while getopts ":T:P:b:f:o:h" opt; do
   case "$opt" in

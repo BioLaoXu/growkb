@@ -46,7 +46,14 @@ WS_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file
 CONFIG = os.path.join(WS_ROOT, ".codebuddy", "agents.config.yaml")
 TMPL_DIR = os.path.join(WS_ROOT, ".ws", "templates", "agents")
 STATE = os.path.join(WS_ROOT, ".codebuddy", "agents.model_state.json")
-CHECK_STALE_DAYS = 7
+# v3.7 Step2：巡检阈值接配置（harness.model_check_stale_days；fail-open 回落内建默认）
+try:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import ws_config as _wscfg
+    CHECK_STALE_DAYS = int(_wscfg.get('harness.model_check_stale_days', default=7) or 7)
+except Exception:
+    _wscfg = None
+    CHECK_STALE_DAYS = 7
 
 # 需要写进 frontmatter 的可选字段（按配置存在才写）
 OPTIONAL_FIELDS = ("permissionMode", "disable-model-invocation")
@@ -134,7 +141,13 @@ def load_body(role):
 
 def target_dir(scope):
     if scope == "user":
-        return os.path.expanduser("~/.codebuddy/agents")
+        try:
+            # v3.7 Step2：用户级目录接配置（host.user_agents_dir）
+            return os.path.expanduser(
+                _wscfg.get('host.user_agents_dir', default='~/.codebuddy/agents')
+                or '~/.codebuddy/agents')
+        except Exception:
+            return os.path.expanduser("~/.codebuddy/agents")
     return os.path.join(WS_ROOT, ".codebuddy", "agents")
 
 

@@ -138,7 +138,13 @@ export async function handleBoardMessage(
         break;
       }
       case 'openTaskFile': {
-        const root = vscode.workspace.workspaceFolders?.[0]?.uri || vscode.Uri.file('/data/Agent/xufa/workspace');
+        const cfgRoot = vscode.workspace.getConfiguration('controltower').get<string>('workspaceRoot', '');
+        const root = vscode.workspace.workspaceFolders?.[0]?.uri
+          || (cfgRoot ? vscode.Uri.file(cfgRoot) : undefined);
+        if (!root) {
+          vscode.window.showErrorMessage('ControlTower：无法定位工作空间根目录，无法打开任务文件');
+          break;
+        }
         await vscode.commands.executeCommand('vscode.open', vscode.Uri.joinPath(root, msg.relPath));
         break;
       }

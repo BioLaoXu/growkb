@@ -28,22 +28,41 @@
 import argparse, glob, json, os, re, sys, time
 
 HOME = os.path.expanduser('~')
-ROOT_GLOB = os.path.join(HOME, '.codebuddy', 'projects', '*', '*.jsonl')
+
+# v3.7 Step2：统一配置接线（org 正则 / 会话 glob / 报告根；fail-open 回落内建默认）
+try:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import ws_config as _wscfg
+    _sess_globs = _wscfg.get('host.session_jsonl_globs', default=None) or \
+        ['~/.codebuddy/projects/*/*.jsonl']
+    ROOT_GLOB = os.path.expanduser(_sess_globs[0])
+    _batch_rx = _wscfg.get('org.batch_id_regex', default=None)
+    _contract_rx = _wscfg.get('org.contract_id_regex', default=None)
+    REPORT_ROOT = _wscfg.get('paths.report_root', default='/data/Report') or '/data/Report'
+    _scan_mb = int(_wscfg.get('host.session_scan_max_mb', default=64) or 64)
+except Exception:
+    ROOT_GLOB = os.path.join(HOME, '.codebuddy', 'projects', '*', '*.jsonl')
+    _batch_rx = None
+    _contract_rx = None
+    REPORT_ROOT = '/data/Report'
+    _scan_mb = 64
+
 WS_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 INDEX = os.path.join(WS_ROOT, '.ws', 'session_index.json')
 
 # 批次号：SP + 11 位数字（实测形如 SP20261030001；旧写法 SP+8 位不存在）
 # 6 位的 SP202611 等只是生产目录路径片段（20261125_SP202611xxxx），不作为批次号
-BATCH_RE = re.compile(r'(?<![A-Za-z0-9])(SP20\d{9})(?![0-9])')
+BATCH_RE = re.compile(_batch_rx or r'(?<![A-Za-z0-9])(SP20\d{9})(?![0-9])')
 # 合同号：11 位数字（实测形如 92610309301）；限定上下文以压低误命中
-CONTRACT_RE = re.compile(r'(?<![0-9])(9\d{10})(?![0-9])')
+CONTRACT_RE = re.compile(_contract_rx or r'(?<![0-9])(9\d{10})(?![0-9])')
 # 任务卡目录：projects/<年>/<批次>/<YYYYMMDD>_<slug> 或 scratch/<YYYYMM>/<YYYYMMDD>_<slug>
 TASK_RE = re.compile(
     r'(?:projects/20\d{2}/[^/\s"\\]+|scratch/20\d{4})/([0-9]{8}_[a-z0-9.\-]+)')
-# 生产目录：/data/Report/<产品线>/<日期>_<批次>
-SOURCE_RE = re.compile(r'(/data/Report/[^/\s"\\]+/[0-9]{8}_[A-Za-z0-9_\-]+)')
+# 生产目录：<paths.report_root>/<产品线>/<日期>_<批次>
+SOURCE_RE = re.compile(
+    r'(' + re.escape(REPORT_ROOT) + r'/[^/\s"\\]+/[0-9]{8}_[A-Za-z0-9_\-]+)')
 
-MAX_SCAN_BYTES = 64 * 1024 * 1024   # 单会话扫描上限，超限只取前段并标记 truncated
+MAX_SCAN_BYTES = _scan_mb * 1024 * 1024   # 单会话扫描上限（host.session_scan_max_mb），超限只取前段并标记 truncated
 
 
 def parse_session(path):

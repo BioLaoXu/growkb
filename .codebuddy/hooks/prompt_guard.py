@@ -17,7 +17,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _ws_ctx import project_root, find_active_task, snapshot_paths, emit
+from _ws_ctx import project_root, find_active_task, snapshot_paths, emit, _cfg
 
 ROOT = project_root()
 
@@ -87,7 +87,9 @@ def title_suggestion(prompt, conv):
             batch = m2.group(1)
     if not batch:
         return ''
-    marker = os.path.join(os.environ.get('WS_TMP_ROOT', '/data/tmp'),
+    # v3.7 Step2：tmp 根目录 env > config paths.tmp_root > /data/tmp（fail-open）
+    tmp_root = os.environ.get('WS_TMP_ROOT') or _cfg('paths.tmp_root', '/data/tmp') or '/data/tmp'
+    marker = os.path.join(tmp_root,
                           'ws-title-' + re.sub(r'[^\w-]', '', conv or prompt[:40]))
     if os.path.exists(marker):
         return ''
