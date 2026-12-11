@@ -75,6 +75,9 @@ harness:
   min_seal_grade: 0.8                    # 封印最低门禁分
   loop_guard_max_failures: 3             # 连续失败熔断阈值
   loop_guard_max_script_edits: 4         # 同脚本连续返工熔断阈值
+  executor_max_tool_calls: 50            # 执行器写类工具总步数熔断天花板
+  executor_warn_tool_calls: 40           # 步数预警阈值（接近天花板提示收束）
+  pretool_max_consecutive_blocks: 3      # PreToolUse 连续拦截自动熔断阈值
   contract_summary_max_lines: 30         # 契约摘要注入行数上限
   model_check_stale_days: 7              # 模型候选巡检过期天数
   gate_sub_timeout_sec: 120              # ws_gate 子检查器超时
