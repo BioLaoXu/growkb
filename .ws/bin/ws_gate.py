@@ -690,6 +690,103 @@ def cmd_preapprove(args):
     return 0
 
 
+def _pa_slug(task_id):
+    """任务模式归一：去 8 位日期前缀与 -vN 返工尾缀。"""
+    slug = re.sub(r"^\d{8}_", "", task_id)
+    slug = re.sub(r"-v\d+$", "", slug)
+    return slug or task_id
+
+
+def cmd_preapprove_suggest(args):
+    """只读盘点：同模式（slug 归一后）任务成功完成 >=min_pass 次 → 输出预授权候选与 ready add 命令行。
+
+    Agent 可直调（无 TTY 门槛、零写入）；台账仍仅用户终端可写。slug 覆盖判断与
+    _check_preapprove 的 re.match 语义完全一致。任何读取异常 fail-open 放行空结果。
+    """
+    ws_root = os.path.abspath(args.ws_root) if getattr(args, "ws_root", None) else WS_ROOT
+    min_pass = int(args.min_pass or 3)
+    groups = {}
+    scanned = 0
+    for base in ("projects", "scratch"):
+        basep = os.path.join(ws_root, base)
+        if not os.path.isdir(basep):
+            continue
+        for dirpath, _dirs, files in os.walk(basep):
+            if ".meta.yaml" not in files:
+                continue
+            scanned += 1
+            try:
+                mtext = open(os.path.join(dirpath, ".meta.yaml"), encoding="utf-8").read()
+            except Exception:
+                continue
+            m = re.search(r"^status:\s*(\S+)", mtext, re.M)
+            status = (m.group(1) if m else "").strip().lower()
+            if status not in ("done", "delivered"):
+                continue
+            tid = os.path.basename(dirpath.rstrip(os.sep))
+            g = groups.setdefault(_pa_slug(tid), {"tasks": [], "profiles": set(), "modes": set()})
+            if tid not in g["tasks"]:   # 同 id 目录可能在 projects/ 与 scratch/ 双份，去重防计数虚高
+                g["tasks"].append(tid)
+            cpath = os.path.join(dirpath, "contract.yaml")
+            if os.path.isfile(cpath):
+                try:
+                    ctext = open(cpath, encoding="utf-8").read()
+                    pm = re.search(r"^profile:\s*(\S+)", ctext, re.M)
+                    if pm:
+                        g["profiles"].add(pm.group(1).strip().strip("'\""))
+                    mm = re.search(r"^mode:\s*(\S+)", ctext, re.M)
+                    if mm:
+                        g["modes"].add(mm.group(1).strip().strip("'\""))
+                except Exception:
+                    pass
+    # 台账已覆盖判断（re.match on task_id，与 _check_preapprove 同语义）
+    entries = []
+    lp = os.path.join(ws_root, ".ws", "preapprove.yaml")
+    if os.path.isfile(lp):
+        try:
+            import yaml as _yaml
+            d = _yaml.safe_load(open(lp, encoding="utf-8").read())
+            if isinstance(d, dict):
+                entries = [e for e in (d.get("entries") or []) if isinstance(e, dict)]
+        except Exception as e:
+            sys.stderr.write("[ws_gate] preapprove suggest ledger read fail-open: %s\n" % e)
+
+    def _covered(tid):
+        for e in entries:
+            pat = str(e.get("slug_pattern") or "").strip()
+            if pat:
+                try:
+                    if re.match(pat, tid):
+                        return True
+                except re.error:
+                    continue
+        return False
+
+    candidates = []
+    for slug, g in sorted(groups.items()):
+        ok_tasks = [t for t in g["tasks"] if not _covered(t)]
+        if len(ok_tasks) < min_pass:
+            continue
+        profiles = {p for p in g["profiles"] if p}
+        modes = {m for m in g["modes"] if m}
+        prof = next(iter(profiles)) if len(profiles) == 1 else "any"
+        mode = next(iter(modes)) if len(modes) == 1 else "any"
+        pat = r"^\d{8}_%s(-v\d+)?$" % re.escape(slug)
+        note = "auto-suggest: %d passed tasks: %s" % (len(ok_tasks), ",".join(ok_tasks))
+        add_cmd = ("python3 .ws/bin/ws_gate.py preapprove add --id pa-%s --profile %s --mode %s "
+                   "--slug-pattern \"%s\" --note \"%s\"" % (slug, prof, mode, pat, note))
+        candidates.append({"slug": slug, "passed": len(ok_tasks), "task_ids": ok_tasks,
+                           "suggest_profile": prof, "suggest_mode": mode,
+                           "slug_pattern": pat, "add_command": add_cmd})
+    print(json.dumps({"ok": True, "ws_root": ws_root, "scanned": scanned,
+                      "min_pass": min_pass, "candidates": candidates},
+                     ensure_ascii=False, indent=1))
+    if candidates:
+        sys.stderr.write("[ws_gate] preapprove suggest：%d 个候选。候选仅提示——台账仍须用户终端执行 add 落账。\n"
+                         % len(candidates))
+    return 0
+
+
 def cmd_record_review(args):
     task_dir = os.path.abspath(args.task_dir)
     raw = args.verdict_json
@@ -834,11 +931,16 @@ def main():
         p_rm = psub.add_parser("remove", help="删除一条预授权")
         p_rm.add_argument("--id", required=True)
         psub.add_parser("list", help="列出全部预授权条目")
+        p_sg = psub.add_parser("suggest", help="只读盘点同模式成功任务，输出预授权候选（Agent 可直调）")
+        p_sg.add_argument("--min-pass", type=int, default=3, help="同模式成功任务阈值（默认 3）")
+        p_sg.add_argument("--ws-root", default=None, help="覆盖工作区根（测试用；缺省=本工作区）")
 
         args = ap.parse_args(argv)
         if args.cmd == "approve":
             return cmd_approve(args)
         if args.cmd == "preapprove":
+            if args.pre_cmd == "suggest":
+                return cmd_preapprove_suggest(args)
             return cmd_preapprove(args)
         return cmd_record_review(args)
 

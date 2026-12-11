@@ -5,7 +5,7 @@ mode: exploratory           # locked_skill（锁路径） | exploratory（锁终
 skill_id: null              # mode=locked_skill 时必填（.kb/docs/methods/<skill_id>/SKILL.md）
 based_on_recipe: null       # [EAL] 参考配方 ID（.kb/recipes/<id>.yaml）；全新无先例填 null
 applied_memories: []        # [EAL] 纳入 prohibitions/计划的 MEMEX 经验 ID 列表
-preapprove_ref: null        # [EAL] 分级预授权：引用 .ws/preapprove.yaml 台账条目 id（仅用户可维护台账）；例行类任务免逐卡 approve，null=逐卡走 approve
+preapprove_ref: null        # [EAL] 分级预授权：引用 .ws/preapprove.yaml 台账条目 id（仅用户可维护台账）；例行类任务免逐卡 approve，null=逐卡走 approve；候选用 `ws_gate.py preapprove suggest`（只读可 Agent 直调），交互授权=Agent 给出 ready add 命令行、用户终端执行落账
 approved: false             # 禁止 Agent 自改；须经用户确认后执行 ws_gate.py approve 落盘凭据并置 true
 executor_tier: null         # 高难任务由 planner 标 pro，开局起用 bio-executor-pro
 deliver_pdf: false          # true 时交付图须 PNG+PDF 成对（影响 ws_naming_lint PDF 告警）
