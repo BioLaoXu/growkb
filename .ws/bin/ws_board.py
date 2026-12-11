@@ -35,10 +35,31 @@ try:
 except Exception:
     PORT = int(os.environ.get('WS_BOARD_PORT') or '8792')
     _board_timeout = 600
-BIND = '127.0.0.1'   # 2026-12-09 回滚：写接口无鉴权，不得暴露局域网（BUG-04）；如需直连须先加 Token
+
+# BUG-V37-5.4：绑定地址接配置 board.host（含 BUG-04 安全护栏——仅回环白名单放行，
+# 非回环告警并强制回落；写接口无鉴权，如需局域网直连须先做 Token 鉴权再放开）
+def resolve_bind(host_cfg):
+    loopback = {'127.0.0.1', 'localhost', '::1'}
+    if host_cfg in loopback:
+        return host_cfg
+    if host_cfg:
+        print('[ws_board] board.host=%s 为非回环地址：写接口无鉴权（BUG-04），'
+              '强制回落 127.0.0.1' % host_cfg, file=sys.stderr)
+    return '127.0.0.1'
+
+try:
+    BIND = resolve_bind(_wscfg.get('board.host', default='127.0.0.1') or '127.0.0.1')
+except Exception:
+    BIND = '127.0.0.1'
 INBOX = os.path.join(ROOT, '.inbox')
 TRASH = os.path.join(ROOT, '.trash')
-BOARD_LOG = os.path.join(os.environ.get('WS_TMP_ROOT', '/data/tmp'), 'ws_board.log')   # 与 ws_board.sh 的日志重定向同源
+# BUG-V37-5.4：日志根 env > config paths.tmp_root > /data/tmp（与 ws_board.sh 同源）
+try:
+    _tmp_root = (os.environ.get('WS_TMP_ROOT')
+                 or _wscfg.get('paths.tmp_root', default='/data/tmp') or '/data/tmp')
+except Exception:
+    _tmp_root = os.environ.get('WS_TMP_ROOT', '/data/tmp')
+BOARD_LOG = os.path.join(_tmp_root, 'ws_board.log')
 
 def run(args):
     r = subprocess.run(args, cwd=ROOT, capture_output=True, text=True,
@@ -210,7 +231,12 @@ def sessions_by_batch(keyword, limit=30):
 # ---------- 会话正本解析（供 /api/session/<id>） ----------
 
 SID_RE = re.compile(r'^[a-zA-Z0-9_-]{8,128}$')   # ID 白名单：杜绝路径遍历
-SESSION_SCAN_CAP = 64 * 1024 * 1024   # 单会话扫描字节上限（防 OOM）
+# BUG-V37-5.4：单会话扫描上限接配置 host.session_scan_max_mb（防 OOM；fail-open 64MB）
+try:
+    SESSION_SCAN_CAP = int(_wscfg.get('host.session_scan_max_mb', default=64) or 64) \
+        * 1024 * 1024
+except Exception:
+    SESSION_SCAN_CAP = 64 * 1024 * 1024
 SESSION_TURNS_CAP = 60                # 最多保留最近 60 轮有效对话
 TURN_TEXT_MAX = 1200                  # 单轮文本截断
 TOOL_ARGS_MAX = 160                   # 工具参数预览截断
@@ -228,8 +254,20 @@ def find_session_file(sid):
             return entry['file'], entry
     except Exception:
         pass
-    hits = glob.glob(os.path.join(os.path.expanduser('~'),
-                                  '.codebuddy', 'projects', '*', sid + '.jsonl'))
+    # BUG-V37-5.4：兜底扫描接配置 host.session_jsonl_globs（多 glob；末段 *.jsonl 换成 sid 定位）
+    hits = []
+    try:
+        _globs = _wscfg.get('host.session_jsonl_globs', default=None) or \
+            ['~/.codebuddy/projects/*/*.jsonl']
+    except Exception:
+        _globs = ['~/.codebuddy/projects/*/*.jsonl']
+    for g in _globs:
+        base = os.path.expanduser(g)
+        if base.endswith('*.jsonl'):
+            pat = os.path.join(os.path.dirname(base), sid + '.jsonl')
+        else:
+            pat = base
+        hits.extend(p for p in glob.glob(pat) if p not in hits)
     return (hits[0], None) if hits else (None, None)
 
 def _fmt_ts(ms):

@@ -22,16 +22,28 @@ import argparse, glob, json, os, re, sys, time
 
 WS_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CACHE = os.path.join(WS_ROOT, '.ws', 'session_map.json')
-# v3.7 Step2：IDE 历史根接配置（host.ide_history_globs 首项；fail-open 回落内建默认）
+# v3.7 Step2：IDE 历史根接配置（host.ide_history_globs；BUG-V37-4.3：列表化全量生效）
 try:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import ws_config as _wscfg
     _hist_globs = _wscfg.get('host.ide_history_globs', default=None) or \
         ['~/.local/share/CodeBuddyExtension/Data/*/CodeBuddyIDE/*/history/*']
-    HIST_GLOB = os.path.expanduser(_hist_globs[0])
+    HIST_GLOBS = [os.path.expanduser(g) for g in _hist_globs]
 except Exception:
-    HIST_GLOB = os.path.expanduser(
-        '~/.local/share/CodeBuddyExtension/Data/*/CodeBuddyIDE/*/history/*')
+    HIST_GLOBS = [os.path.expanduser(
+        '~/.local/share/CodeBuddyExtension/Data/*/CodeBuddyIDE/*/history/*')]
+HIST_GLOB = HIST_GLOBS[0]   # 兼容别名
+
+
+def iter_hist_dirs():
+    """枚举全部历史根目录（多 glob 全量生效，去重排序）。"""
+    out, seen = [], set()
+    for g in HIST_GLOBS:
+        for d in sorted(glob.glob(g)):
+            if d not in seen:
+                seen.add(d)
+                out.append(d)
+    return out
 WS_PREFIX = os.path.realpath(WS_ROOT)
 TASK_RE = re.compile(
     re.escape(WS_PREFIX) +
@@ -46,7 +58,7 @@ def convs():
           history/<ws哈希>/<会话ID>/messages/*.json 为消息体。
     """
     out = []
-    for ws in sorted(glob.glob(HIST_GLOB)):
+    for ws in iter_hist_dirs():   # BUG-V37-4.3：多 glob 全量生效
         idx = os.path.join(ws, 'index.json')
         if not os.path.isfile(idx):
             continue
@@ -84,7 +96,7 @@ def build(rescan=False):
     t0 = time.time()
     if not rescan and os.path.isfile(CACHE):
         newest = 0
-        for ws in glob.glob(HIST_GLOB):
+        for ws in iter_hist_dirs():   # BUG-V37-4.3：多 glob 全量生效
             for mf in glob.glob(os.path.join(ws, '*', 'messages', '*.json')):
                 st = os.path.getmtime(mf)
                 if st > newest: newest = st

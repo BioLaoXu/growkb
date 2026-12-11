@@ -90,6 +90,16 @@ PYEOF
   done <<< "$OLD_OUT"
 fi
 
+# BUG-V37-1：校验旧预填的解释器在当前机器是否可执行，失效即丢弃（回落现场探测值），
+# 防止 --force 重建把已失效的旧路径原样写回 config.yaml
+for _k in tools.python tools.rscript; do
+  if [[ -n "${OLD[$_k]:-}" ]] && ! command -v "${OLD[$_k]}" >/dev/null 2>&1; then
+    warn "旧配置 ${OLD[$_k]} 在本机不可执行，丢弃该预填项"
+    unset "OLD[$_k]"
+  fi
+done
+unset _k
+
 # ---------- 逐项收集 ----------
 ask() {  # ask <说明> <默认值> → REPLY_；--defaults 时直接取默认
   local what="$1" def="$2"

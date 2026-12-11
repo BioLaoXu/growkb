@@ -8,12 +8,21 @@ export WS_ROOT
 # v3.7 Step2：统一配置中心引导（env > .ws/config.yaml > 内建默认；fail-open）
 # export-env 不覆写已存在的环境变量，重复 source 安全
 WS_CONFIG_PY="$WS_ROOT/.ws/bin/ws_config.py"
-if command -v "${WS_PYTHON:-python3}" >/dev/null 2>&1 && [[ -f "$WS_CONFIG_PY" ]]; then
-  eval "$("${WS_PYTHON:-python3}" "$WS_CONFIG_PY" export-env 2>/dev/null)" || true
+# BUG-V37-1 补强 A：用"当前机器确定可用"的解释器执行 export-env（env WS_PYTHON 可执行 > python3），
+# 使配置加载与 config.yaml 里可能失效的 tools.python 解耦——即使 WS_PYTHON 指向不存在路径，
+# 其余配置（report_root/port 等）仍正常加载
+_EXPORT_PY="${WS_PYTHON:-}"
+if [[ -z "$_EXPORT_PY" ]] || ! command -v "$_EXPORT_PY" >/dev/null 2>&1; then
+  _EXPORT_PY="python3"
 fi
+if command -v "$_EXPORT_PY" >/dev/null 2>&1 && [[ -f "$WS_CONFIG_PY" ]]; then
+  eval "$("$_EXPORT_PY" "$WS_CONFIG_PY" export-env 2>/dev/null)" || true
+fi
+unset _EXPORT_PY
 WS_REPORT_ROOT="${WS_REPORT_ROOT:-/data/Report}"
 # tools.python 绝对路径前置到 PATH：全仓裸 python3 调用统一解析到配置解释器（防 PATH 干扰）
-if [[ -n "${WS_PYTHON:-}" && -x "$WS_PYTHON" ]]; then
+# 仅当 WS_PYTHON 指向带目录成分的真实可执行文件路径时执行
+if [[ -n "${WS_PYTHON:-}" && -x "$WS_PYTHON" && "$WS_PYTHON" == */* ]]; then
   _py_bin_dir="$(dirname "$WS_PYTHON")"
   case ":$PATH:" in *":$_py_bin_dir:"*) ;; *) export PATH="$_py_bin_dir:$PATH" ;; esac
 fi
@@ -25,6 +34,16 @@ SCRATCH_DIR="$WS_ROOT/scratch"
 die()  { printf '[ERROR] %s\n' "$*" >&2; exit 1; }
 info() { printf '[INFO] %s\n' "$*"; }
 warn() { printf '[WARN] %s\n' "$*" >&2; }
+
+# BUG-V37-1：导出后校验 WS_PYTHON/WS_RSCRIPT 在本机可执行，失效即 warn 回落通用命令名
+if [[ -n "${WS_PYTHON:-}" ]] && ! command -v "$WS_PYTHON" >/dev/null 2>&1; then
+  warn "配置的 WS_PYTHON=$WS_PYTHON 不存在或不可执行，回落 python3"
+  export WS_PYTHON="python3"
+fi
+if [[ -n "${WS_RSCRIPT:-}" ]] && ! command -v "$WS_RSCRIPT" >/dev/null 2>&1; then
+  warn "配置的 WS_RSCRIPT=$WS_RSCRIPT 不存在或不可执行，回落 Rscript"
+  export WS_RSCRIPT="Rscript"
+fi
 
 today()   { date +%Y%m%d; }
 isodate() { date +%F; }

@@ -16,7 +16,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _ws_ctx import project_root, find_active_task, contract_summary_lines, snapshot_paths, emit
+from _ws_ctx import project_root, find_active_task, contract_summary_lines, snapshot_paths, emit, _cfg
 
 
 def main():
@@ -31,7 +31,8 @@ def main():
                     fh.write('\n'.join(lines) + '\n')
                 with open(last_compact, 'w') as fh:
                     fh.write(datetime.datetime.now().isoformat())
-                if os.environ.get('KB_HOOK_DEBUG'):
+                # BUG-V37-5.5：debug 开关接配置 harness.debug_hooks（env KB_HOOK_DEBUG 仍最高优先）
+                if os.environ.get('KB_HOOK_DEBUG') or _cfg('harness.debug_hooks', False):
                     sys.stderr.write('[precompact_snapshot] wrote %s\n' % snap)
     except Exception as e:
         sys.stderr.write('[precompact_snapshot] fail-open: %s\n' % e)

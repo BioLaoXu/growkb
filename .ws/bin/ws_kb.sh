@@ -7,16 +7,18 @@
 #   ws_kb.sh new -l R -t annotation -n my_func      # 生成 R 函数脚手架
 #   ws_kb.sh new -l python -t qc -n my_mod          # 生成 Python 模块脚手架
 #   ws_kb.sh new -l python -c -n my_action          # 生成 CLI 薄壳（-c）
-#   ws_kb.sh sync "feat: 说明"           # 规范化 commit + push 到 growkb 私库
+#   ws_kb.sh sync "feat: 说明"           # 规范化 commit + push 到 kb.git_remote（未配置则仅本地 commit）
 #
 # 约定：.index.md 自动生成勿手改；提炼入库走 new 脚手架保证合规。
 
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_lib.sh"
 
-KB="$WS_ROOT/.kb"
-# v3.7 Step2：远端来自 kb.git_remote（config.yaml 差量覆写；默认空=只本地 commit 防误推）
-REMOTE="$("${WS_PYTHON:-python3}" "$WS_CONFIG_PY" get kb.git_remote 2>/dev/null || true)"
+# BUG-V37-2：kb 目录接配置（WS_KB_DIR 未设置才取 config/builtin；支持绝对路径）
+KB="${WS_KB_DIR-$WS_ROOT/.kb}"
+[[ "$KB" = /* ]] || KB="$WS_ROOT/$KB"
+# BUG-V37-2：远端优先级 env（含显式空串=强制无远端）> config.yaml > 内建默认
+REMOTE="${WS_KB_REMOTE-$("${WS_PYTHON:-python3}" "$WS_CONFIG_PY" get kb.git_remote 2>/dev/null || true)}"
 
 cmd="${1:-index}"; shift || true
 
@@ -214,8 +216,12 @@ do_sync() {
   command -v git >/dev/null || die "未安装 git"
   if [[ ! -d "$KB/.git" ]]; then
     git -C "$KB" init -q && git -C "$KB" symbolic-ref HEAD refs/heads/main
-    git -C "$KB" remote add origin "$REMOTE"
-    info "已初始化 git 仓库并挂载远程：$REMOTE"
+    if [[ -n "$REMOTE" ]]; then
+      git -C "$KB" remote add origin "$REMOTE"
+      info "已初始化 git 仓库并挂载远程：$REMOTE"
+    else
+      info "已初始化 git 仓库（未配置 kb.git_remote，仅本地管理）"
+    fi
   fi
   local nfile
   nfile=$(git -C "$KB" status --porcelain | wc -l)
@@ -238,6 +244,19 @@ do_sync() {
   else
     info "工作区无变更，但本地领先远端 $ahead 个提交，继续推送"
   fi
+  # BUG-V37-2：空 remote → 契约承诺的本地 commit 语义，绝不 push
+  if [[ -z "$REMOTE" ]]; then
+    info "未配置 kb.git_remote（可在 .ws/config.yaml 设置），已完成本地管理，跳过远端推送"
+    return 0
+  fi
+  # 远端一致性：origin 缺失则补挂；已存在且与配置不一致则提示按现有 origin 推送
+  local cur_remote
+  cur_remote="$(git -C "$KB" remote get-url origin 2>/dev/null || true)"
+  if [[ -z "$cur_remote" ]]; then
+    git -C "$KB" remote add origin "$REMOTE"
+  elif [[ "$cur_remote" != "$REMOTE" ]]; then
+    info "注意：现有 origin（$cur_remote）与配置 kb.git_remote（$REMOTE）不一致，本次按现有 origin 推送"
+  fi
   # push：捕获输出与退出码，杜绝误报
   local push_out push_rc
   if push_out=$(git -C "$KB" push -u origin main 2>&1); then
@@ -247,14 +266,14 @@ do_sync() {
   fi
   printf '%s\n' "$push_out" | tail -3
   if [[ $push_rc -ne 0 ]]; then
-    die "push 失败（exit $push_rc）：最常见原因是 GitHub 上还没有 growkb 私库——
-  请在 github.com 手动创建 Private 空仓库 growkb 后重跑 ws_kb.sh sync"
+    die "push 失败（exit $push_rc）：常见原因是远端仓库不存在或无权限（目标：$REMOTE）——
+  请在 GitHub 创建与 kb.git_remote 一致的 Private 空仓库后重跑 ws_kb.sh sync"
   fi
   # 远端复核：main 分支必须真实存在
   if ! git -C "$KB" ls-remote --exit-code origin refs/heads/main >/dev/null 2>&1; then
-    die "push 后远端仍无 main 分支，同步未生效，请检查 growkb 仓库"
+    die "push 后远端仍无 main 分支，同步未生效，请检查远端仓库"
   fi
-  info "已推送到 growkb 私库（远端 main 已确认）"
+  info "已推送到远端 $REMOTE（远端 main 已确认）"
 }
 
 case "$cmd" in

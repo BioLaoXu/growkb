@@ -77,10 +77,11 @@ def _load_contract(task_dir):
 def contract_summary_lines(task_dir, max_lines=None):
     """生成活跃契约摘要行（≤ max_lines）。失败时返回已累积的行（fail-open）。
 
-    v3.7 Step2：max_lines 缺省取 config contract_summary_max_lines（默认 30）。"""
+    v3.7 Step2：max_lines 缺省取 config harness.contract_summary_max_lines（默认 30）。
+    BUG-V37-4.1：键名补 harness. 前缀——get() 是严格逐级点号下钻，裸键永远 miss。"""
     if max_lines is None:
         try:
-            max_lines = int(_cfg('contract_summary_max_lines', 30) or 30)
+            max_lines = int(_cfg('harness.contract_summary_max_lines', 30) or 30)
         except Exception:
             max_lines = 30
     lines = []

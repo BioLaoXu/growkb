@@ -29,7 +29,11 @@ done
 [[ "$keep" =~ ^[0-9]+$ ]] || die "保留份数必须是数字"
 [[ $keep -ge 1 ]] || die "保留份数至少为 1"
 
-[[ -n "$outdir" ]] || outdir="$WS_ROOT/.ws/backup"
+[[ -n "$outdir" ]] || {
+  # BUG-V37-5.5：备份目录接配置（env WS_BACKUP_DIR > backup.dir 由 _lib export-env 注入；相对路径拼 WS_ROOT）
+  outdir="${WS_BACKUP_DIR:-$WS_ROOT/.ws/backup}"
+  [[ "$outdir" = /* ]] || outdir="$WS_ROOT/$outdir"
+}
 mkdir -p "$outdir"
 # v3.7（四.3）：mktemp 临时物统一落 WS_TMP_ROOT（默认 /data/tmp），不占根分区
 export TMPDIR="${WS_TMP_ROOT:-/data/tmp}"

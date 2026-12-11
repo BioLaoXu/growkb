@@ -35,26 +35,43 @@ try:
     import ws_config as _wscfg
     _sess_globs = _wscfg.get('host.session_jsonl_globs', default=None) or \
         ['~/.codebuddy/projects/*/*.jsonl']
-    ROOT_GLOB = os.path.expanduser(_sess_globs[0])
+    ROOT_GLOBS = [os.path.expanduser(g) for g in _sess_globs]
     _batch_rx = _wscfg.get('org.batch_id_regex', default=None)
     _contract_rx = _wscfg.get('org.contract_id_regex', default=None)
     REPORT_ROOT = _wscfg.get('paths.report_root', default='/data/Report') or '/data/Report'
     _scan_mb = int(_wscfg.get('host.session_scan_max_mb', default=64) or 64)
 except Exception:
-    ROOT_GLOB = os.path.join(HOME, '.codebuddy', 'projects', '*', '*.jsonl')
+    ROOT_GLOBS = [os.path.join(HOME, '.codebuddy', 'projects', '*', '*.jsonl')]
     _batch_rx = None
     _contract_rx = None
     REPORT_ROOT = '/data/Report'
     _scan_mb = 64
+ROOT_GLOB = ROOT_GLOBS[0]   # 兼容别名（BUG-V37-4.3：实际扫描遍历全量 ROOT_GLOBS）
 
-WS_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-INDEX = os.path.join(WS_ROOT, '.ws', 'session_index.json')
+
+def _rx(pat, fallback, label):
+    """编译 org 正则（BUG-V37-4.2）：None/缺省→内建默认；""→显式禁用（永不匹配）；
+    非法正则→fail-open 写 stderr 并回落默认（禁止炸 import）。"""
+    if pat is None:
+        pat = fallback
+    if pat == "":
+        return re.compile(r"(?!x)x")
+    try:
+        return re.compile(pat)
+    except re.error as e:
+        sys.stderr.write("[ws_session_index] 配置 %s 非法正则（%s），回落内建默认\n"
+                         % (label, e))
+        return re.compile(fallback)
+
 
 # 批次号：SP + 11 位数字（实测形如 SP20261030001；旧写法 SP+8 位不存在）
 # 6 位的 SP202611 等只是生产目录路径片段（20261125_SP202611xxxx），不作为批次号
-BATCH_RE = re.compile(_batch_rx or r'(?<![A-Za-z0-9])(SP20\d{9})(?![0-9])')
+BATCH_RE = _rx(_batch_rx, r'(?<![A-Za-z0-9])(SP20\d{9})(?![0-9])', 'org.batch_id_regex')
 # 合同号：11 位数字（实测形如 92610309301）；限定上下文以压低误命中
-CONTRACT_RE = re.compile(_contract_rx or r'(?<![0-9])(9\d{10})(?![0-9])')
+CONTRACT_RE = _rx(_contract_rx, r'(?<![0-9])(9\d{10})(?![0-9])', 'org.contract_id_regex')
+
+WS_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+INDEX = os.path.join(WS_ROOT, '.ws', 'session_index.json')
 # 任务卡目录：projects/<年>/<批次>/<YYYYMMDD>_<slug> 或 scratch/<YYYYMM>/<YYYYMMDD>_<slug>
 TASK_RE = re.compile(
     r'(?:projects/20\d{2}/[^/\s"\\]+|scratch/20\d{4})/([0-9]{8}_[a-z0-9.\-]+)')
@@ -145,7 +162,15 @@ def build(rescan=False):
     old = {} if rescan else load_index().get('sessions', {})
     sessions = {}
     n_new = n_keep = 0
-    for p in sorted(glob.glob(ROOT_GLOB)):
+    # BUG-V37-4.3：遍历全部配置的 glob 模式（多路径生效），去重
+    seen = set()
+    paths_all = []
+    for g in ROOT_GLOBS:
+        for p in sorted(glob.glob(g)):
+            if p not in seen:
+                seen.add(p)
+                paths_all.append(p)
+    for p in paths_all:
         sid = os.path.splitext(os.path.basename(p))[0]
         prev = old.get(sid)
         try:
@@ -183,21 +208,26 @@ def stale_ids(old):
     只做 os.stat，不读文件内容，代价可忽略（80 个会话约几毫秒）。
     """
     changed, seen = [], set()
-    for p in sorted(glob.glob(ROOT_GLOB)):
-        sid = os.path.splitext(os.path.basename(p))[0]
-        seen.add(sid)
-        prev = old.get(sid)
-        if not prev:
-            changed.append(sid)          # 新增会话
-            continue
-        try:
-            st = os.stat(p)
-        except OSError:
-            changed.append(sid)
-            continue
-        if (prev.get('mtime') != int(st.st_mtime)
-                or prev.get('size') != st.st_size):
-            changed.append(sid)          # 内容有追加/改写
+    seen_paths = set()
+    for g in ROOT_GLOBS:   # BUG-V37-4.3：遍历全部配置 glob
+        for p in sorted(glob.glob(g)):
+            if p in seen_paths:
+                continue
+            seen_paths.add(p)
+            sid = os.path.splitext(os.path.basename(p))[0]
+            seen.add(sid)
+            prev = old.get(sid)
+            if not prev:
+                changed.append(sid)          # 新增会话
+                continue
+            try:
+                st = os.stat(p)
+            except OSError:
+                changed.append(sid)
+                continue
+            if (prev.get('mtime') != int(st.st_mtime)
+                    or prev.get('size') != st.st_size):
+                changed.append(sid)          # 内容有追加/改写
     gone = [k for k in old if k not in seen]
     return changed, gone
 

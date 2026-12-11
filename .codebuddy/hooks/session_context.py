@@ -16,7 +16,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _ws_ctx import project_root, find_active_task, contract_summary_lines, emit
+from _ws_ctx import project_root, find_active_task, contract_summary_lines, emit, _cfg
 
 
 def main():
@@ -33,7 +33,8 @@ def main():
                 except Exception:
                     pass
 
-        if os.environ.get('KB_HOOK_DEBUG'):
+        # BUG-V37-5.5：debug 开关接配置 harness.debug_hooks（env KB_HOOK_DEBUG 仍最高优先）
+        if os.environ.get('KB_HOOK_DEBUG') or _cfg('harness.debug_hooks', False):
             sys.stderr.write('[session_context] project=%s pending=%d wip=%d\n'
                              % (root, pending, wip))
 
@@ -58,11 +59,13 @@ def main():
                 missing = [m for m in (chk.get('missing') or []) if str(m).strip()]
                 stale_txt = ''
                 checked_at = chk.get('checked_at')
+                # BUG-V37-5.5：过期阈值接配置 harness.model_check_stale_days
+                stale_days = int(_cfg('harness.model_check_stale_days', 7) or 7)
                 if checked_at:
                     age = (datetime.datetime.now()
                            - datetime.datetime.fromisoformat(str(checked_at))).days
-                    if age > 7:
-                        stale_txt = '候选模型巡检已 %d 天未更新(阈值 7 天)' % age
+                    if age > stale_days:
+                        stale_txt = '候选模型巡检已 %d 天未更新(阈值 %d 天)' % (age, stale_days)
                 else:
                     stale_txt = '候选模型尚未巡检'
                 if missing:

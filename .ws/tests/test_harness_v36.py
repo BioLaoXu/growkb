@@ -335,43 +335,43 @@ def t_g11_agents_sync():
 
 
 def t_g13_deliver_leak():
-    # 生产目录取 /data/Report 下真实存在的子目录（干跑只读不写）
-    report_root = os.environ.get("WS_REPORT_ROOT", "/data/Report")
-    src = None
-    for name in sorted(os.listdir(report_root)):
-        p = os.path.join(report_root, name)
-        if os.path.isdir(p):
-            src = p
-            break
-    if not src:
-        check("G-13 交付防泄漏", False, "%s 下无可用子目录" % report_root)
-        return
-    fx = os.path.join(WS, "scratch", "202612", "20261210_deliverfx")
-    fresh(fx)
-    write(os.path.join(fx, META),
-          "schema_version: 1\ntask_id: deliverfx\nstatus: done\nrequest: g13\n"
-          "source_dir: %s\n" % src)
-    for rel, txt in [("contract.yaml", "schema_version: 1\n"),
-                     ("plan.md", "# plan\n"),
-                     ("ACCEPTANCE.md", "# acc\n"),
-                     ("REVIEW_VERDICT.json", "{}"),
-                     (os.path.join(".ws_state", "x.json"), "{}"),
-                     (os.path.join("results", "logs", "a.log"), "log\n"),
-                     (os.path.join("results", "deg", "t.tsv"), "g\tv\n"),
-                     ("data.tsv", "g\tv\n")]:
-        write(os.path.join(fx, rel), txt)
-    os.symlink(os.path.join(fx, "data.tsv"), os.path.join(fx, "input.link"))
-    rc, out, err = run(["bash", os.path.join(BIN, "ws_deliver.sh"),
-                        "-T", "scratch/202612/20261210_deliverfx"], timeout=60)
-    leak = [tk for tk in ("contract.yaml", "plan.md", "ACCEPTANCE.md",
-                          "REVIEW_VERDICT.json", ".ws_state", "results/logs",
-                          ".meta.yaml", "input.link") if tk in out]
-    check("G-13 干跑清单零泄漏", rc == 0 and not leak,
-          "rc=%s leak=%s err=%s" % (rc, leak, err[:120]))
-    keep = [tk for tk in ("data.tsv", "results/deg/t.tsv") if tk in out]
-    check("G-13b 常规交付文件在列", len(keep) == 2, "缺: %s" % keep)
-    shutil.rmtree(fx)
-    print("[CLEAN] 已清理夹具 %s" % fx)
+    """BUG-V37-5.6：自包含夹具——fake_report 建在 FIX 下，WS_REPORT_ROOT 仅注入
+    ws_deliver.sh 子进程 env（禁改主进程 os.environ，防与 Step02f 互扰），跨机可跑。"""
+    fake_report = os.path.join(FIX, "fake_report")
+    demo = os.path.join(fake_report, "demo_site")
+    os.makedirs(demo, exist_ok=True)
+    write(os.path.join(demo, "marker.txt"), "demo\n")
+    fx = os.path.join(WS, "scratch", "202612", "20261211_deliverfx")
+    try:
+        fresh(fx)
+        write(os.path.join(fx, META),
+              "schema_version: 1\ntask_id: deliverfx\nstatus: done\nrequest: g13\n"
+              "source_dir: %s\n" % demo)
+        for rel, txt in [("contract.yaml", "schema_version: 1\n"),
+                         ("plan.md", "# plan\n"),
+                         ("ACCEPTANCE.md", "# acc\n"),
+                         ("REVIEW_VERDICT.json", "{}"),
+                         (os.path.join(".ws_state", "x.json"), "{}"),
+                         (os.path.join("results", "logs", "a.log"), "log\n"),
+                         (os.path.join("results", "deg", "t.tsv"), "g\tv\n"),
+                         ("data.tsv", "g\tv\n")]:
+            write(os.path.join(fx, rel), txt)
+        os.symlink(os.path.join(fx, "data.tsv"), os.path.join(fx, "input.link"))
+        env = {"WS_REPORT_ROOT": fake_report}   # 仅子进程注入
+        rc, out, err = run(["bash", os.path.join(BIN, "ws_deliver.sh"),
+                            "-T", "scratch/202612/20261211_deliverfx"],
+                           env=env, timeout=60)
+        leak = [tk for tk in ("contract.yaml", "plan.md", "ACCEPTANCE.md",
+                              "REVIEW_VERDICT.json", ".ws_state", "results/logs",
+                              ".meta.yaml", "input.link") if tk in out]
+        check("G-13 干跑清单零泄漏", rc == 0 and not leak,
+              "rc=%s leak=%s err=%s" % (rc, leak, err[:120]))
+        keep = [tk for tk in ("data.tsv", "results/deg/t.tsv") if tk in out]
+        check("G-13b 常规交付文件在列", len(keep) == 2, "缺: %s" % keep)
+    finally:
+        shutil.rmtree(fx, ignore_errors=True)
+        shutil.rmtree(fake_report, ignore_errors=True)
+        print("[CLEAN] 已清理夹具 %s 与 %s" % (fx, fake_report))
 
 
 def t_g14_linters():
@@ -555,7 +555,17 @@ def t_step01_config():
     check("Step02d 环境变量覆盖优先", v == 9999, repr(v))
     rc, out, _ = py("ws_config.py", ["get", "board.port"])
     check("Step02e CLI get", rc == 0 and out.strip() == "8792", out[:80])
-    rc, out, _ = py("ws_config.py", ["export-env"])
+    # Step02f：export-env 输出含 WS_REPORT_ROOT。BUG-1 修复后"env 已设置即不覆写"，
+    # 故临时摘除相关 env 再调用（try/finally 立即恢复），保证断言语义与宿主 env 无关
+    _saved = {k: os.environ.get(k) for k in ("WS_REPORT_ROOT", "WS_TMP_ROOT")}
+    try:
+        for k in _saved:
+            os.environ.pop(k, None)
+        rc, out, _ = py("ws_config.py", ["export-env"])
+    finally:
+        for k, v in _saved.items():
+            if v is not None:
+                os.environ[k] = v
     check("Step02f CLI export-env", rc == 0 and "WS_REPORT_ROOT=" in out, out[:80])
     rc, out, _ = py("ws_config.py", ["self-test"])
     check("Step02g self-test ALL PASS", rc == 0 and "ALL PASS" in out, out[-100:])
@@ -617,6 +627,65 @@ def t_step03_init():
           (err3 or txt3)[:150])
 
 
+def t_step04_v37_r():
+    """Step4 · v3.7 验收报告复验（V37-R1/R2/R3/R5 可自动化子集；R4/R6 见交验记录）。"""
+    ini = os.path.join(BIN, "ws_init.sh")
+    fx1 = fresh(os.path.join(FIX, "wsinit_r1"))
+    for sub in (".ws", ".codebuddy"):
+        os.makedirs(os.path.join(fx1, sub), exist_ok=True)
+    shutil.copy(os.path.join(WS, ".ws", "config.example.yaml"),
+                os.path.join(fx1, ".ws", "config.example.yaml"))
+    # V37-R1a：失效 env 解释器 → 回落警告但不崩，dry-run exit 0
+    rc, out, err = run(["bash", ini, "--root", fx1, "--defaults", "--dry-run"],
+                       env={"WS_PYTHON": "/nonexistent/python3"})
+    o = out + err
+    check("V37-R1a 失效 env 解释器回落不崩",
+          rc == 0 and "回落 python3" in o and "No such file or directory" not in o,
+          o[-150:])
+    # V37-R1b：失效 config.yaml 旧值 → --force 重建丢弃并回落实测可用解释器
+    write(os.path.join(fx1, ".ws", "config.yaml"),
+          'schema_version: 1\ntools:\n  python: "/nonexistent/python3"\n')
+    rc, out, err = run(["bash", ini, "--root", fx1, "--defaults", "--force"])
+    cfg = open(os.path.join(fx1, ".ws", "config.yaml"), encoding="utf-8").read()
+    m = re.search(r'python:\s*"([^"]+)"', cfg)
+    ok = (rc == 0 and "/nonexistent" not in cfg and m
+          and os.path.isfile(m.group(1)))
+    check("V37-R1b 失效旧值丢弃回落实测解释器", ok, cfg[:150])
+    # V37-R2：空 remote（显式空串 env）→ 仅本地 commit，零 push
+    kbt = fresh(os.path.join(FIX, "wskb_fx"))
+    write(os.path.join(kbt, "note.md"), "x\n")
+    rc, out, err = run(["bash", os.path.join(BIN, "ws_kb.sh"), "sync", "test local"],
+                       env={"WS_KB_DIR": kbt, "WS_KB_REMOTE": ""}, timeout=60)
+    o = out + err
+    check("V37-R2 空 remote 仅本地 commit",
+          rc == 0 and "跳过远端推送" in out and "push" not in o.lower().replace("推送", ""),
+          o[-150:])
+    # V37-R3：self-test 全过且含兜底解析器断言
+    rc, out, err = py("ws_config.py", ["self-test"])
+    check("V37-R3 self-test ALL PASS（含 minimal_yaml 断言）",
+          rc == 0 and "ALL PASS" in out and "minimal_yaml" in out, out[-120:])
+    # V37-R5a：熔断阈值 env 覆盖（WS_LOOP_MAX_FAIL=2）
+    rc, out, err = run([sys.executable, "-c",
+                        "import sys; sys.path.insert(0, %r); "
+                        "import ws_loop_guard as g; "
+                        "print(g.MAX_CONSEC_FAIL, g.MAX_SCRIPT_EDITS)" % BIN],
+                       env={"WS_LOOP_MAX_FAIL": "2"})
+    check("V37-R5a 自定义熔断阈值 env 生效",
+          rc == 0 and out.strip().startswith("2 4"), (out + err)[-100:])
+    # V37-R5b：board.sh 接统一配置（source _lib.sh + 走 WS_PYTHON）
+    src = open(os.path.join(BIN, "ws_board.sh"), encoding="utf-8").read()
+    check("V37-R5b board.sh 接统一配置",
+          'source "$BIN/_lib.sh"' in src and "WS_PYTHON" in src, src[:120])
+    # V37-R5c：非回环 board.host 强制回落 127.0.0.1（BUG-04 护栏）
+    rc, out, err = run([sys.executable, "-c",
+                        "import sys, io; sys.path.insert(0, %r); "
+                        "import ws_board as b; "
+                        "print(b.resolve_bind('0.0.0.0'), b.resolve_bind('localhost'))"
+                        % BIN], env={"WS_BOARD_PORT": "8792"})
+    check("V37-R5c 非回环 board.host 强制回落",
+          rc == 0 and out.strip() == "127.0.0.1 localhost", (out + err)[-120:])
+
+
 TESTS = [
     ("G-01/R-08 封存内核与 projects 零改动", t_g01_sealed_zero_diff),
     ("G-02 规则瘦身与无断链", t_g02_rules),
@@ -638,6 +707,7 @@ TESTS = [
     ("Step0.1 证据键子路径修复", t_step01_evidence),
     ("Step1 统一配置层", t_step01_config),
     ("Step3 初始化向导", t_step03_init),
+    ("Step4 v3.7 验收复验", t_step04_v37_r),
 ]
 
 

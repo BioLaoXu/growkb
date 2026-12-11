@@ -77,11 +77,21 @@ def load_contract(task_dir):
         return {}, path
 
 
+def _sub_timeout():
+    """BUG-V37-5.3：子检查器超时接配置（harness.gate_sub_timeout_sec；fail-open 120s）。"""
+    try:
+        sys.path.insert(0, BIN_DIR)
+        import ws_config as _wscfg
+        return int(_wscfg.get("harness.gate_sub_timeout_sec", default=120) or 120)
+    except Exception:
+        return 120
+
+
 def run_sub(script, args):
     """调兄弟检查器，返回 (returncode, stdout)。"""
     try:
         proc = subprocess.run([sys.executable, os.path.join(BIN_DIR, script), *args],
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True, timeout=_sub_timeout())
         return proc.returncode, proc.stdout
     except Exception as e:
         sys.stderr.write("[ws_gate] sub %s fail-soft: %s\n" % (script, e))

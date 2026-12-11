@@ -20,26 +20,32 @@ import re
 import sys
 
 # v3.7 Step2：临时根目录单一参数（env > 配置 paths.tmp_root > /data/tmp，禁写根分区 /tmp）
+# BUG-V37-5.2：熔断阈值接配置（env WS_LOOP_MAX_FAIL/WS_LOOP_MAX_EDIT > harness.* > 内建 3/4）
 try:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import ws_config as _cfg
     WS_TMP_ROOT = os.environ.get("WS_TMP_ROOT") or _cfg.get("paths.tmp_root",
                                                             default="/data/tmp")
+    MAX_CONSEC_FAIL = int(_cfg.get("harness.loop_guard_max_failures",
+                                   default=3) or 3)
+    MAX_SCRIPT_EDITS = int(_cfg.get("harness.loop_guard_max_script_edits",
+                                    default=4) or 4)
 except Exception:
     WS_TMP_ROOT = os.environ.get("WS_TMP_ROOT", "/data/tmp")
+    MAX_CONSEC_FAIL, MAX_SCRIPT_EDITS = 3, 4
 
 BASH_TOOLS = {"bash", "execute_bash", "execute_command", "run_command"}
 WRITE_TOOLS = {"write_to_file", "edit_file", "replace_in_file", "write", "edit"}
 
 LOOP_FAIL_MSG = (
-    "⚠️ 连续失败熔断：检测到本会话连续 ≥3 次命令/脚本退出失败。"
+    "⚠️ 连续失败熔断：检测到本会话连续 ≥%d 次命令/脚本退出失败。"
     "严禁继续试错或私自更换分析方法/放宽阈值/删除报错样本，"
     "立即停止并向用户汇报「现象 → 根因 → 候选方案（含回滚方式）」。"
-)
+) % MAX_CONSEC_FAIL
 LOOP_EDIT_MSG = (
-    "⚠️ 返工熔断：检测到对同一脚本连续 ≥4 次修改仍未经过成功执行验证。"
+    "⚠️ 返工熔断：检测到对同一脚本连续 ≥%d 次修改仍未经过成功执行验证。"
     "严禁继续盲改碰运气或私自换方法，立即停止并向用户汇报「现象 → 根因 → 候选方案」。"
-)
+) % MAX_SCRIPT_EDITS
 
 
 def _load_state(path):
@@ -130,7 +136,7 @@ def main():
                         state["script_edits"] = {}  # 成功执行验证 → 清空脚本返工计数
                     else:
                         state["consec_fail"] = int(state["consec_fail"]) + 1
-                        if int(state["consec_fail"]) >= 3:
+                        if int(state["consec_fail"]) >= MAX_CONSEC_FAIL:
                             alert = LOOP_FAIL_MSG
                 elif tool_name in WRITE_TOOLS:
                     fp = _extract_file_path(obj)
@@ -139,7 +145,7 @@ def main():
                     if "/scripts/" in norm or norm.startswith("scripts/"):
                         edits = state["script_edits"]
                         edits[fp] = int(edits.get(fp, 0)) + 1
-                        if int(edits[fp]) >= 4:
+                        if int(edits[fp]) >= MAX_SCRIPT_EDITS:
                             alert = LOOP_EDIT_MSG
 
                 if alert:
