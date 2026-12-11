@@ -28,6 +28,13 @@ task_abs="$WS_ROOT/$task_rel"
 [[ -d "$task_abs" ]] || die "任务目录不存在：$task_rel"
 meta="$task_abs/.meta.yaml"
 [[ -f "$meta" ]] || die "缺少 .meta.yaml：$task_rel"
+
+# 蓝图 2.3 补丁 2（v1.1 复核修正）：report_spec.yaml 存在 → 薄壳转发
+# ws_delivery_build.py（确定性装配 + lint + reporter 渲染，渲染入口唯一）
+if [[ -f "$task_abs/report_spec.yaml" ]]; then
+  exec python3 "$WS_ROOT/.ws/bin/ws_delivery_build.py" --task-dir "$task_abs"
+fi
+
 report_md="$task_abs/report.md"
 if [[ ! -f "$report_md" ]]; then
   die "缺少 report.md：$task_rel

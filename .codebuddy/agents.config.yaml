@@ -38,14 +38,14 @@ roles:
     enabled: true
     model: [hy4flash-free, hy4flash, glm-5.3-flash, deepseek-v4.1-flash]   # 用户 2026-12-10 拍板
     mode: agentic
-    tools: [Read, Grep, Glob, Write, Edit, Bash]
+    tools: [Read, Grep, Glob, Write, Edit, Bash, ViewImage]   # 蓝图 1.4（2026-12-11）：补 ViewImage 逐图自审
     disable-model-invocation: false   # BUG-1 修复（2026-12-10 拍板）：true 实机整体移出可委派清单，双层执行架构恢复
-    description: 在独立干净上下文中严格按已批准的 contract.yaml 执行脚本、绘图与报告初稿
+    description: 在独立干净上下文中严格按已批准的 contract.yaml 执行脚本、绘图、数据全景体检与报告初稿
   bio-executor-pro:                   # 兜底升档强模型执行员
     enabled: true
     model: [glm-5.3, deepseek-v4-pro, minimax-m4, kimi-k3-2]                # 强编码/强推理别名（可覆盖为旗舰模型 ID）
     mode: agentic
-    tools: [Read, Grep, Glob, Write, Edit, Bash]
+    tools: [Read, Grep, Glob, Write, Edit, Bash, ViewImage]   # 蓝图 1.4（2026-12-11）：补 ViewImage
     disable-model-invocation: false   # BUG-1 修复：pro 兜底升档必须可委派
     description: 兜底升档执行员：触发熔断、审稿返工未通过或高难任务时接管攻坚
   bio-reviewer:
@@ -54,4 +54,11 @@ roles:
     mode: agentic
     tools: [Read, Grep, Glob, ViewImage]   # 纯只读+看图，物理禁止 Write/Edit/Bash
     disable-model-invocation: false
-    description: 独立冷审脚本、run_manifest、图表与 report.md，仅输出结构化裁决 JSON
+    description: 双模式冷审：模式A 分析成果六维冷审+魔鬼代言人质疑；模式B 报告稿件 Critic（≤2 轮硬上限）；仅输出结构化裁决 JSON
+  bio-reporter:                       # 蓝图 1.4（2026-12-11）新增第 6 角色：声明式交付主编
+    enabled: true
+    model: [glm-5.3, deepseek-v4-pro, minimax-m4, kimi-k3-2]   # 强多模态撰稿档
+    mode: agentic
+    tools: [Read, Grep, Glob, ViewImage, Write, Edit]   # 最小权限：无 Bash——只产声明式大纲/清单/spec，装配渲染交 ws_delivery_build.py
+    disable-model-invocation: false
+    description: 实事求是型多组学撰稿人与交付主编：产出 delivery_outline/delivery_manifest/report_spec 声明式清单与小白直白撰稿，禁止 Shell 与触碰计算数据

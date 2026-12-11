@@ -6,6 +6,12 @@
 #   ws_pack.sh -P <project_rel_path> [-b b01,b02]  # 打包项目下若干批次（默认全部任务）
 #   ws_pack.sh -T <task> -f zip                    # 输出 zip（Windows 客户更友好）
 #   ws_pack.sh -T <task> -o <输出目录>              # 指定输出目录（默认就地，见下）
+#   ws_pack.sh -T <task> -S                        # 存在 delivery/ 时额外附上 scripts/ 源码
+#
+# 蓝图 2.1 stage 5（v1.1）：任务存在 delivery/ 时，只以 delivery/ 为根打客户包
+# （不裹任务目录前缀、不含 scripts/logs/.ws_state），打包前先过 ws_report_lint.py；
+# 无 delivery/ 的历史任务保持向后兼容（补排 report_spec/delivery_manifest/
+# delivery_outline 三份声明式文件）。
 #
 # 输出位置：默认**就地** —— 单任务打包落在任务目录内，项目批次打包落在项目目录内。
 #   交付包跟着任务走：回溯时在任务目录里就能看到成品，不用再去别处找。
@@ -15,16 +21,17 @@
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_lib.sh"
 
-task_rel=""; proj_rel=""; batches=""; fmt="${WS_PACK_FORMAT:-tar.gz}"; outdir=""
+task_rel=""; proj_rel=""; batches=""; fmt="${WS_PACK_FORMAT:-tar.gz}"; outdir=""; include_scripts=0
 
-while getopts ":T:P:b:f:o:h" opt; do
+while getopts ":T:P:b:f:o:Sh" opt; do
   case "$opt" in
     T) task_rel="$OPTARG" ;;
     P) proj_rel="$OPTARG" ;;
     b) batches="$OPTARG" ;;
     f) fmt="$OPTARG" ;;
     o) outdir="$OPTARG" ;;
-    h) usage_die "用法：ws_pack.sh -T <task_rel_path> | -P <project_rel_path> [-b b01,b02] [-f tar.gz|zip] [-o <dir>]" ;;
+    S) include_scripts=1 ;;
+    h) usage_die "用法：ws_pack.sh -T <task_rel_path> | -P <project_rel_path> [-b b01,b02] [-f tar.gz|zip] [-o <dir>] [-S]" ;;
     *) usage_die "未知参数 -$OPTARG" ;;
   esac
 done
@@ -92,53 +99,69 @@ out="$outdir/${contract}_${name_part}_$(today).${fmt}"
 rel_out="${out#$WS_ROOT/}"          # META 里存相对工作空间根目录的路径，换机器也不失效
 [[ -e "$out" ]] && die "目标压缩包已存在：$rel_out（请先移走或改名，避免覆盖已交付文件）"
 
-# ---------- 文件清单：相对 WS_ROOT 的常规文件（软链天然排除） ----------
+# ---------- 交付 Lint 前置拦截（SYS-G10：ERROR 阻断打包） ----------
+for t in "${tasks[@]}"; do
+  if [[ -d "$t/delivery" ]]; then
+    python3 "$WS_ROOT/.ws/bin/ws_report_lint.py" --task-dir "$t" \
+      || die "交付 Lint 未通过（绝对路径/闭包/Emoji/AI 套词硬拦截），打包中止：$t"
+  fi
+done
+
+# ---------- 文件清单 → staging（delivery 优先，双格式统一） ----------
 list="$(mktemp)"
 cleanup() {
   local rc=0
   rm -f "$list" || rc=$?
-  if [[ -n "${tmpdir:-}" ]]; then rm -rf "$tmpdir" || rc=$?; fi
+  if [[ -n "${stage:-}" ]]; then rm -rf "$stage" || rc=$?; fi
   return "$rc"
 }
 trap cleanup EXIT
+stage="$(mktemp -d)"
 
 for t in "${tasks[@]}"; do
-  # 排除已有的包：否则重打一次会把上次的包再压进去，越打越大（自我嵌套）
-  # v3.6（N-01）：排除全部内部控制文件——隐藏文件、.ws_state/、plan/contract、
-  # 冷审裁决、results/logs/ 与 run_manifest；客户包只含分析产物
-  (cd "$WS_ROOT" && find "${t#$WS_ROOT/}" -type f \
-      ! -name '.*' ! -name 'plan.md' ! -name 'report.md' ! -name 'ACCEPTANCE.md' \
-      ! -name 'contract.yaml' ! -name 'REVIEW_VERDICT.json' ! -name 'run_manifest.json' \
-      ! -path '*/.ws_state/*' ! -path '*/results/logs/*' \
-      ! -name '*.tar.gz' ! -name '*.zip' -print0) >> "$list"
-done
-nfile=$(tr -cd '\0' < "$list" | wc -c)
-[[ "$nfile" -gt 0 ]] || die "待打包任务里没有常规文件（软链、空目录与已有压缩包均不计）"
-
-# ---------- 打包 ----------
-# 三级结构：剥掉 projects/<年>/<批次号>/<任务名>/ 前缀（scratch 同理剥一层）
-transform='s|^projects/[^/]*/[^/]*/[^/]*/||;s|^scratch/[^/]*/||'
-if [[ "$fmt" == "tar.gz" ]]; then
-  if tar --version 2>/dev/null | grep -q GNU; then
-    tar czf "$out" -C "$WS_ROOT" --transform="$transform" --null -T "$list"
+  tname="$(basename "$t")"
+  if [[ ${#tasks[@]} -eq 1 ]]; then prefix="$stage"; else prefix="$stage/$tname"; fi
+  if [[ -d "$t/delivery" ]]; then
+    # 蓝图 2.1 stage 5：delivery/ 为包根；-S 时显式另附 scripts/ 源码
+    while IFS= read -r -d '' f; do
+      rel="${f#"$t"/}"
+      if [[ "$rel" == delivery/* ]]; then
+        dest_rel="${rel#delivery/}"
+      elif [[ "$include_scripts" -eq 1 && "$rel" == scripts/* ]]; then
+        dest_rel="$rel"
+      else
+        continue
+      fi
+      mkdir -p "$prefix/$(dirname "$dest_rel")"
+      cp -p "$f" "$prefix/$dest_rel"
+      printf '%s\0' "$rel" >> "$list"
+    done < <(find "$t/delivery" "$t/scripts" -type f \
+        ! -name '*.tar.gz' ! -name '*.zip' -print0 2>/dev/null)
   else
-    warn "非 GNU tar，包内将保留 projects/... 完整路径"
-    tar czf "$out" -C "$WS_ROOT" --null -T "$list"
-  fi
-else
-  command -v zip >/dev/null 2>&1 || die "未找到 zip 命令，请改用 -f tar.gz"
-  tmpdir="$(mktemp -d)"
-  for t in "${tasks[@]}"; do
-    dest="$tmpdir/$(basename "$t")"
-    mkdir -p "$dest"
-    (cd "$t" && find . -type f \
+    # 向后兼容：历史无 delivery/ 任务按原有排除清单打包
+    # v1.1（CHK-4）：补排三份声明式文件
+    while IFS= read -r -d '' f; do
+      rel="${f#"$t"/}"
+      mkdir -p "$prefix/$(dirname "$rel")"
+      cp -p "$f" "$prefix/$rel"
+      printf '%s\0' "$rel" >> "$list"
+    done < <(find "$t" -type f \
         ! -name '.*' ! -name 'plan.md' ! -name 'report.md' ! -name 'ACCEPTANCE.md' \
         ! -name 'contract.yaml' ! -name 'REVIEW_VERDICT.json' ! -name 'run_manifest.json' \
-        ! -path './.ws_state/*' ! -path './results/logs/*' \
-        ! -name '*.tar.gz' ! -name '*.zip' \
-        -exec cp -p --parents {} "$dest/" \;)
-  done
-  (cd "$tmpdir" && zip -qr "$out" .)
+        ! -name 'report_spec.yaml' ! -name 'delivery_manifest.yaml' ! -name 'delivery_outline.yaml' \
+        ! -path "$t/.ws_state/*" ! -path "$t/results/logs/*" \
+        ! -name '*.tar.gz' ! -name '*.zip' -print0)
+  fi
+done
+nfile=$(find "$stage" -type f | wc -l)
+[[ "$nfile" -gt 0 ]] || die "待打包任务里没有常规文件（软链、空目录与已有压缩包均不计）"
+
+# ---------- 打包（staging 统一双格式，布局与历史一致：单任务根 = 包根） ----------
+if [[ "$fmt" == "tar.gz" ]]; then
+  tar czf "$out" -C "$stage" .
+else
+  command -v zip >/dev/null 2>&1 || die "未找到 zip 命令，请改用 -f tar.gz"
+  (cd "$stage" && zip -qr "$out" .)
 fi
 
 size="$(du -h "$out" | cut -f1)"

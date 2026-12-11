@@ -173,10 +173,14 @@ def check_write_tool(tool_name, params, root):
     rel = os.path.relpath(abs_path, real_task_dir).replace("\\", "/")
     status = _task_status(real_task_dir)
 
-    # 4. 已封印任务产物只读
+    # 4. 已封印任务产物只读（蓝图 2.3 补丁 2 / CHK-6：封版后 delivery/ 与三份
+    #    声明式文件一并锁定只读）
     if status in ("done", "delivered") and (
             rel.startswith("scripts/") or rel.startswith("results/")
-            or rel in ("report.md", "ACCEPTANCE.md", "contract.yaml")):
+            or rel.startswith("delivery/")
+            or rel in ("report.md", "ACCEPTANCE.md", "contract.yaml",
+                       "delivery_manifest.yaml", "delivery_outline.yaml",
+                       "report_spec.yaml")):
         return ("Task is sealed (status=%s); writing '%s' is forbidden. "
                 "重做请建 <日期>_<slug>-v2 新任务。" % (status, rel))
 
