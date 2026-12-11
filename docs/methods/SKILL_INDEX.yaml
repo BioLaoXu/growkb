@@ -1,4 +1,4 @@
-updated_at: 1794146804.6823459
+updated_at: 1796984661.5883412
 skills:
 - name: ATAC-seq Inhouse Differential Accessibility & Motif Report
   version: 2.4.0
@@ -26,7 +26,7 @@ skills:
   - tables/diff_peaks.tsv
   - tables/qc_summary.tsv
   skill_id: data-report-atac-inhouse
-  path: /data/Agent/xufa/workspace/.kb/docs/methods/data-report-atac-inhouse/SKILL.md
+  path: .kb/docs/methods/data-report-atac-inhouse/SKILL.md
   load_when: Customer requests ATAC-seq or ChIP-seq quality control, differential
     peak calling (DARs), genomic feature annotation (promoter/enhancer), or TF motif
     enrichment summary from standard production output.
@@ -45,7 +45,7 @@ skills:
   - data-report
   - inhouse
   skill_id: data-report-inhouse
-  path: /data/Agent/xufa/workspace/.kb/docs/methods/data-report-inhouse/SKILL.md
+  path: .kb/docs/methods/data-report-inhouse/SKILL.md
   load_when: '使用时机：InHouse 系列批次（生产目录形如 InHouseProject_2026/<PRODUCT>/<site>）的 "研发数据总结"类需求——按参考模板整理各分析板块、核对已完成列、拟结论草稿。
     不适用时：全新探索性分析或临床向报告，转 data-report-clinical（未建）。
 
@@ -72,7 +72,7 @@ skills:
   description: 'LOAD WHEN: 任务涉及 Peak-Annotation-Promoter-Ratio（如 Peak 注释重做、指定 TxDb
     版本、计算 Promoter 比例饼图与统计表）。SKIP WHEN: 原始 FASTQ 比对或单细胞聚类分析。'
   skill_id: mouse-peak-anno-promoter
-  path: /data/Agent/xufa/workspace/.kb/docs/methods/mouse-peak-anno-promoter/SKILL.md
+  path: .kb/docs/methods/mouse-peak-anno-promoter/SKILL.md
   load_when: 任务涉及 Peak-Annotation-Promoter-Ratio（如 Peak 注释重做、指定 TxDb 版本、计算 Promoter
     比例饼图与统计表）。
   skip_when: 原始 FASTQ 比对或单细胞聚类分析。

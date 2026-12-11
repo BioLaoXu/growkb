@@ -61,3 +61,6 @@
 ## 2026-12-03 — feat(memory): add cc artifact policy task memory
 - 变更文件：1
 
+## 2026-12-11 — feat(kb): EAL knowledge assets — staging memories, recipes dir, skill index relative paths, mouse-peak-anno-promoter plan-lock rewording
+- 变更文件：5
+

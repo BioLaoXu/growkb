@@ -11,7 +11,7 @@ description: "LOAD WHEN: 任务涉及 Peak-Annotation-Promoter-Ratio（如 Peak 
 # mouse-peak-anno-promoter（DisCo 三层已验证操作性知识技能包）
 
 ## When to use
-当客户需求匹配 `Epigenomics -> Peak-Annotation-Promoter-Ratio`，特别是基于已有 Peak 表使用指定参考基因组注释版本（`TxDb`）重做注释并统计特定基因组特征（如 `Promoter TSS±N kb`）占比时加载。**命中本技能且置信度达标时，禁止自由发散编写计划，必须由 `ws_embodied_plan.py compile-plan` 锁死实例化标准计划！**
+当客户需求匹配 `Epigenomics -> Peak-Annotation-Promoter-Ratio`，特别是基于已有 Peak 表使用指定参考基因组注释版本（`TxDb`）重做注释并统计特定基因组特征（如 `Promoter TSS±N kb`）占比时加载。**命中本技能且置信度达标时，禁止自由发散编写计划：先锁定终点契约（`contract.yaml` 的 expected_outputs 口径与步骤），经 `ws_gate.py approve` 批准后方可实施；前置口径（`txdb_version`、`promoter_window_kb`）未确认不得开工。**
 
 ## Preconditions & Anti-Guessing Gates（计划前强制核验门禁）
 - **`txdb_version`** (GENCODE/TxDb 注释版本): 必须明确指定版本（如 GENCODE_vM36），严禁默认旧版

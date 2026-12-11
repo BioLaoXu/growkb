@@ -1,3 +1,7 @@
 __pycache__/
 *.pyc
 memory/.staging/
+# EAL 统计账本（检索/复用/反例计数，与 Git 历史解耦）
+.eal_usage.json
+.eal_usage.json.lock
+.eal_usage.json.tmp
