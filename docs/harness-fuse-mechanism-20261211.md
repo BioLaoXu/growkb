@@ -42,11 +42,13 @@
 
 **熔断动作（Level 2）**：双落盘——任务级 `<task>/.ws_state/.executor_halted.json`（能从工具输入推断出任务目录时）+ 会话级 `/data/tmp/ws_executor_halted_<sid>.json`；审计事件追加到任务卡 `.ws_state/loop_events.jsonl`。此后 PreToolUse 第 0 道见锁即拦，Write/Edit/Bash 全部 exit 2。
 
-**升级路径（loop_guard 内部）**：`consec_fail>=3` 或 `err_fp_repeat>=3` 或 `script_edits>=4` → **Level 1**（向会话注入警告上下文 + `trip_count+1`，不清零计数器）；`trip_count>=2`（MAX_TRIP_FOR_HALT）或 `tool_calls>=50` 或致命错误 → **Level 2**。
+**升级路径（loop_guard 内部）**：`consec_fail>=3` 或 `err_fp_repeat>=3` 或 `script_edits>=4` → **Level 1**（向会话注入警告上下文 + `trip_count+1`，不清零计数器）；`trip_count>=2`（MAX_TRIP_FOR_HALT）或 `tool_calls>=50` 或致命错误 → **Level 2**。（v3 落地注记：`tool_calls` 步数硬锁已移除——Track 1 改为单轮 Turn Pause 软暂停且拦第 TURN_MAX+1 次，见 §6.3/§6.5。）
 
 **解锁**：`python3 .ws/bin/ws_loop_guard.py reset --task-dir <任务目录>`（v2 已增强：同时清 `ws_toolcalls_/ws_loop_state_/ws_blocks_` 计数器文件，可加 `--session <sid>` 精确过滤）。**存在自锁闭环**：熔断后本会话连 reset 命令本身也被第 0 道拦下，故只能由人在终端执行。
 
 ## 3. 计数器设计一览
+
+> **v3 落地注记（2026-12-12，卡 20261212_fuse-v3-st1）**：下表为 v2 历史现状存档。Fuse v3 起 `ws_toolcalls_`/`ws_loop_state_`/`ws_blocks_` 三族文件**不再写入**，全部合并进唯一状态文件 `ws_fuse_<sid>.json`（规格见 §6.4，落地见 §6.5）；旧族文件仅由 `ws_loop_guard.py reset` 兜底清扫，`ws_executor_halted_<sid>.json` 保留为硬锁兼容锁。
 
 | 文件（$WS_TMP_ROOT=/data/tmp） | 写入者 | 内容 | 清零时机 |
 |------|--------|------|----------|
@@ -185,3 +187,16 @@
    - `FUSE-T5`：`rc=0` 但连续 3 次含同一 `Error:` 文本触发 `err_fp_repeat`；`rc=None` 但 stderr 含 `No space left on device` 触发 `env_fatal` 硬锁（单次即停）。
    - `FUSE-T6`：连续 3 次 `PreToolUse` 拦截写盘任务级 `.executor_halted.json`（`reason_type="pretool_wall"`）+ 单条 `loop_events.jsonl`；连续重复触发不刷屏。
    - `FUSE-T7`：`ws_loop_guard.py reset --task-dir <dir>` 仅清目标任务关联会话，保留并发第三方 `ws_fuse_<other>.json`；且 `ws_meta.py seal` 对 `env_fatal` 不扣 EAL 配方分。
+
+### 6.5 落地状态与验收实贴（2026-12-12，卡 scratch/202612/20261212_fuse-v3-st1）
+
+**已落地**：`ws_fuse.py`（新）/ `ws_hooks_dispatch.py` / `ws_loop_guard.py` / `prompt_guard.py` / `ws_meta_guard.py` 方案 D / `ws_script_snapshot.py` FIX-P1-07 / 测试与配置同步。密封内核零改动（防线 3/4 缓议）。全量回归 `test_harness_v36.py` **PASS=81 FAIL=0**（两轮复跑）；Fuse v3 专项验收 `scratch/202612/20261212_fuse-v3-st1/scripts/90_fuse_acceptance.py` **PASS=23 FAIL=0**（实贴见 `results/stage1_acceptance.md`）。
+
+**实现语义对 §6.4 规格的三处精化（均为实测后定稿）**：
+1. **单轮预算边界**：`turn_bump` 改为 `turn_calls > TURN_MAX` 才 pause——前 `TURN_MAX` 步全部放行、拦第 `TURN_MAX+1` 次，与 FUSE-T1 权威表述一致；
+2. **嵌套 flock 死锁根除**：`ws_fuse.block_bump` 曾在持有 `fuse_state` 锁的 with 块内调用 `hard_halt`（同进程二次 flock 死锁，表现为 PreToolUse 第 3 次连撞时 120s 挂死）——已改为锁内判定、锁外落硬锁；`ws_loop_guard` 同规则；
+3. **EX-3 精化**：rc=0 假成功不衰减 `trip_count`/`err_fp_repeat`（假成功不是有效进展），仅清 `consec_fail`；真实成功（输出无错误特征）才全量衰减。
+
+**用例映射**：验收脚本 T1=doc-T1（40 步放行拦第 41 次+prompt 恢复）；T2b=doc-T2（session_warn 仅提醒）；T2=doc-T3（Progress 衰减）；T3=doc-T4（精准清零）；T4=doc-T5 前半（假成功指纹）；T7=doc-T5 后半（rc137/rc=None 致命文本单次即停）；T5=doc-T6（pretool_wall 任务锁+幂等单条事件）；T6=doc-T7 前半（跨会话精准 reset）。
+
+**遗留归口**：doc-T7 后半（`ws_meta.py seal` 对 `env_fatal` 不扣 EAL 配方分）依赖 `reason_type` 感知，归 Stage 2（ws_gate/ws_meta 合并修复）实施；看板展示归 OPT-5/FIX-P2-01。施工期临时阈值 `turn_max=500`（`.ws/config.yaml` 注释已标）待 Stage 2 开工前回 40/30/200。

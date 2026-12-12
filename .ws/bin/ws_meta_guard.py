@@ -55,6 +55,35 @@ BASH_WRITE_RE = re.compile(r"(?:>\s|>>\s|sed\s+(-[a-z]+\s+)*-i\b|\btee\b|\btrunc
 CONTRACT_APPROVED_TRUE_RE = re.compile(
     r"^approved:\s*(?:true|yes|1)(?:\s+#.*)?\s*$", re.I | re.M)
 
+# 方案 D：引号段识别 + 引号感知注释剥离（只剥非引号段注释，防 "# ...' > .meta.yaml" 引号绕过）
+QUOTED_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
+LINE_COMMENT_RE = re.compile(r"(?:^|(?<=\s))#.*$")
+
+
+def _split_quoted(cmd):
+    """把命令切成 (是否引号段, 文本) 交替序列；引号段保留原文。"""
+    parts = []
+    idx = 0
+    for m in QUOTED_RE.finditer(cmd):
+        parts.append((False, cmd[idx:m.start()]))
+        parts.append((True, m.group(0)))
+        idx = m.end()
+    parts.append((False, cmd[idx:]))
+    return parts
+
+
+def _plan_d_strip(cmd):
+    """方案 D 第一步：引号感知地剥离注释——仅非引号段的 # 注释被移除，
+    引号段（含其中的 # 与重定向）原样保留，交由 _quoted_targets 单独覆盖。"""
+    out = []
+    for quoted, seg in _split_quoted(cmd):
+        if quoted:
+            out.append(seg)
+        else:
+            out.append("\n".join(LINE_COMMENT_RE.sub("", ln)
+                                 for ln in seg.split("\n")))
+    return "".join(out)
+
 
 def fail_open(msg):
     sys.stderr.write("[ws_meta_guard] fail-open: %s\n" % msg)
@@ -223,33 +252,69 @@ def _target_in_workspace(tgt, root):
     return True
 
 
+def _quoted_targets(clean):
+    """方案 D 补充覆盖（在已剥注释文本上运行）：
+    (a) 引号段直接作为重定向 / 写动词（tee/truncate/dd of=）的目标；
+    (b) 引号段内部嵌套的写目标（如 bash -c 'echo x > .meta.yaml'）。"""
+    targets = []
+    for m in re.finditer(r"(?:>>\s*|[^>]>\s*)('[^']*'|\"[^\"]*\")", clean):
+        targets.append(m.group(1))
+    for m in re.finditer(
+            r"(?:\btee\s+|\btruncate\s+(?:\S+\s+){0,4}|of=\s*)('[^']*'|\"[^\"]*\")",
+            clean, re.I):
+        targets.append(m.group(1))
+    for m in QUOTED_RE.finditer(clean):
+        targets.extend(_write_targets(m.group(0)))
+    return targets
+
+
+def _meta_contract_block_reason(tgt):
+    """按目标 token 判定应拦截的文件类型；返回 block 原因或 None。"""
+    if META_RE.search(tgt):
+        return ("Shell redirection/sed -i into '.meta.yaml' is forbidden (v3.6 大小写不敏感). "
+                "Use '.ws/bin/ws_meta.py patch' instead.")
+    if CONTRACT_RE.search(tgt):
+        return ("Writing contract.yaml via shell is forbidden. 契约批准仅能由 "
+                "'.ws/bin/ws_gate.py approve' 签发；修改请用 Write/Edit（未批准前允许）。")
+    return None
+
+
 def check_bash(cmd, root):
     """Bash 类工具的拦截判定；返回 block 原因或 None。"""
     if not cmd or not isinstance(cmd, str):
         return None
 
+    # 方案 D：先引号感知剥注释 → 再剥引号纯文本（plain）做邻接判定；
+    # 引号段作为写目标 / 引号内嵌套写入由 _quoted_targets 单独覆盖，
+    # 避免 grep "contract.yaml" / echo "…" 等纯引用文本误伤，同时不放过引号绕过。
+    clean = _plan_d_strip(cmd)
+    plain = QUOTED_RE.sub(" ", clean)
+
     # v3.7 修复（BUG-4）：白名单收紧——旧版 any(w in cmd) 全局子串匹配，
     # "echo x > .meta.yaml # .ws/bin/ws_meta.py" 这类尾注即可绕过。
-    # 现要求：首条命令即合法管理入口，且全命令（剥离引号段后）无链式写入。
-    stripped = re.sub(r"'[^']*'|\"[^\"]*\"", "", cmd)
-    if WHITELIST_CMD_RE.match(cmd) and not CHAIN_WRITE_RE.search(stripped):
+    # 现要求：首条命令即合法管理入口，且剥离注释/引号后无链式写入。
+    if WHITELIST_CMD_RE.match(plain) and not CHAIN_WRITE_RE.search(plain):
         return None
 
     # 2. Bash 直改 .meta.yaml / contract.yaml（v3.6：按目标路径归属判定，
     #    工作区内相对路径与工作区内绝对路径拦截；变量路径与外部绝对路径 fail-open 放行）
-    for tgt in _write_targets(cmd):
+    for tgt in _write_targets(plain):
         if not _target_in_workspace(tgt, root):
             continue
-        if META_RE.search(tgt):
-            return ("Shell redirection/sed -i into '.meta.yaml' is forbidden (v3.6 大小写不敏感). "
-                    "Use '.ws/bin/ws_meta.py patch' instead.")
-        if CONTRACT_RE.search(tgt):
-            return ("Writing contract.yaml via shell is forbidden. 契约批准仅能由 "
-                    "'.ws/bin/ws_gate.py approve' 签发；修改请用 Write/Edit（未批准前允许）。")
+        reason = _meta_contract_block_reason(tgt)
+        if reason:
+            return reason
+    for tgt in _quoted_targets(clean):
+        if not _target_in_workspace(tgt, root):
+            continue
+        reason = _meta_contract_block_reason(tgt)
+        if reason:
+            return reason
 
     # v3.7（BUG-4）：启发式拦截 python -c 内联脚本写 .meta.yaml / contract.yaml
-    # （限定写模式 'w' 等，读取 open 不误伤）
-    for m in re.finditer(r"python3?\s+(?:-\S+\s+)*-c\s+(?:'[^']*'|\"[^\"]*\")", cmd, re.I):
+    # （限定写模式 'w' 等，读取 open 不误伤；在剥注释文本上扫描防尾注绕过）
+    for m in re.finditer(r"python3?\s+(?:-\S+\s+)*-c\s+(?:'[^']*'|\"[^\"]*\")",
+                         clean, re.I):
         inline = m.group(0)
         hit = META_RE.search(inline) or CONTRACT_RE.search(inline)
         if hit and PYC_WRITE_INTENT_RE.search(inline):

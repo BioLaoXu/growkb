@@ -14,6 +14,7 @@ import glob
 import json
 import os
 import re
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -106,6 +107,22 @@ def title_suggestion(prompt, conv):
     return '会话命名建议（历史记录中重命名时复制）：%s' % name
 
 
+def fuse_on_user_prompt(conv):
+    """Fuse v3（§6.3）：用户发言即恢复单轮预算——turn_calls 归零、软暂停解除；
+    未硬锁时跨轮 trip_count 衰减。子进程调 ws_fuse CLI，fail-open（5s 超时）。"""
+    try:
+        script = os.path.join(ROOT, '.ws', 'bin', 'ws_fuse.py')
+        if not os.path.isfile(script):
+            return
+        sid = re.sub(r'[^\w-]', '', str(conv or ''))
+        cmd = [sys.executable, script, 'on-user-prompt']
+        if sid:
+            cmd += ['--session', sid]
+        subprocess.run(cmd, input='', capture_output=True, timeout=5)
+    except Exception:
+        pass
+
+
 def main():
     ctx_parts = []
     try:
@@ -118,6 +135,7 @@ def main():
         prompt = data.get('prompt') or ''
         conv = (data.get('conversation_id') or data.get('sessionId')
                 or data.get('session_id') or '')
+        fuse_on_user_prompt(conv)
         r = reinject_context()
         if r:
             ctx_parts.append(r)

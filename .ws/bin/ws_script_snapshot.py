@@ -122,24 +122,39 @@ def _resolve(ws_rel_or_abs: str) -> str:
 def _candidate_paths(tool: str, text: str) -> list:
     """从工具输入提取覆写目标候选（绝对/相对路径列表，去重保序）。"""
     cands = []
+    seen = set()
+
+    def _add(tok):
+        tok = tok.strip()
+        if tok and tok not in seen:
+            seen.add(tok)
+            cands.append(tok)
+
     if tool in ("write_to_file", "replace_in_file"):
         if text.strip():
-            cands.append(text.strip())
+            _add(text)
     elif tool in ("execute_bash", "Bash", "execute_command"):
         # 逐 token 试「写动词后紧跟目标」，只有命中写动词形态才收
         for tok in PATH_TOKEN_RE.findall(text or ""):
             if re.search(BASH_WRITE_TMPL.replace("{TARGET}", re.escape(tok)), text):
-                cands.append(tok)
+                _add(tok)
     return cands
 
 
 def snapshot(tool: str, text: str, stderr_warn: bool = True) -> int:
-    """主入口：命中覆写条件则复制快照；永远返回 0。"""
+    """主入口：命中覆写条件则复制快照；永远返回 0。
+    FIX-P1-07：不要求 .ws_state/ 预先存在（有 .meta.yaml 的卡按需建 backups）；
+    return 移出循环——单条 Bash 涉及多脚本时全量备份。"""
     try:
         if not tool or tool not in WRITE_TOOLS or not text:
             return 0
+        seen_real = set()
         for cand in _candidate_paths(tool, text):
             path = _resolve(cand)
+            real = os.path.realpath(path)
+            if real in seen_real:
+                continue                      # realpath 去重（同文件多写法只拍一次）
+            seen_real.add(real)
             base = os.path.basename(path)
             if not SCRIPT_BASENAME_RE.match(base):
                 continue
@@ -147,15 +162,12 @@ def snapshot(tool: str, text: str, stderr_warn: bool = True) -> int:
             if not task_dir:
                 continue
             scripts_dir = os.path.join(task_dir, "scripts")
-            state_dir = os.path.join(task_dir, ".ws_state")
             if not os.path.isfile(path):
                 continue                      # 新建文件，无既有版本可保
-            real = os.path.realpath(path)
             if not real.startswith(os.path.realpath(scripts_dir) + os.sep):
                 continue                      # 只保任务卡 scripts/ 下
-            if not os.path.isdir(state_dir):
-                continue                      # 非任务卡（无 .ws_state/）
-            bdir = os.path.join(state_dir, "backups")
+            # FIX-P1-07：有 .meta.yaml 即视为任务卡，.ws_state/backups 按需创建
+            bdir = os.path.join(task_dir, ".ws_state", "backups")
             os.makedirs(bdir, exist_ok=True)
             dst = os.path.join(bdir, base + ".bak")
             shutil.copy2(path, dst)
@@ -167,7 +179,6 @@ def snapshot(tool: str, text: str, stderr_warn: bool = True) -> int:
             if stderr_warn:
                 sys.stderr.write("[ws_script_snapshot] 已快照 %s → %s\n"
                                  % (os.path.relpath(path, task_dir), dst))
-            return 0
     except Exception as exc:                  # noqa: BLE001 — 永不因快照失败阻断
         if stderr_warn:
             sys.stderr.write("[ws_script_snapshot] 快照失败（忽略，不阻断）：%s\n" % exc)
@@ -177,7 +188,9 @@ def snapshot(tool: str, text: str, stderr_warn: bool = True) -> int:
 def _selftest() -> int:
     """合成任务卡上直接调 snapshot() 的最小自检（不依赖钩子）。"""
     import tempfile
-    tmp = tempfile.mkdtemp(prefix="ws_snap_selftest_")
+    # 全局临时区约定：优先 WS_TMP_ROOT / /data/tmp，不落系统 /tmp
+    tmp = tempfile.mkdtemp(prefix="ws_snap_selftest_",
+                           dir=os.environ.get("WS_TMP_ROOT") or "/data/tmp")
     task = os.path.join(tmp, "t1")
     os.makedirs(os.path.join(task, "scripts"))
     os.makedirs(os.path.join(task, ".ws_state"))
@@ -210,11 +223,24 @@ def _selftest() -> int:
     # bash 纯读命令不触发
     snapshot("execute_bash", "cat %s | head" % sp, stderr_warn=False)
     ok6 = len(open(log, encoding="utf-8").read().splitlines()) == n0 + 1
+    # FIX-P1-07：无 .ws_state/ 的新卡按需建 backups，且单条 Bash 多脚本全量备份
+    task2 = os.path.join(tmp, "t2")
+    os.makedirs(os.path.join(task2, "scripts"))
+    open(os.path.join(task2, ".meta.yaml"), "w").write("task_id: t2\n")
+    s1 = os.path.join(task2, "scripts", "01_qc_stat.R")
+    s2 = os.path.join(task2, "scripts", "02_align.sh")
+    open(s1, "w").write("a\n")
+    open(s2, "w").write("b\n")
+    snapshot("execute_bash", "cp %s %s.bak && cp %s %s.bak"
+             % (s1, s1, s2, s2), stderr_warn=False)
+    bdir2 = os.path.join(task2, ".ws_state", "backups")
+    ok7 = (os.path.isfile(os.path.join(bdir2, "01_qc_stat.R.bak"))
+           and os.path.isfile(os.path.join(bdir2, "02_align.sh.bak")))
     shutil.rmtree(tmp)
-    verdict = all((ok1, ok2, ok3, ok4, ok5, ok6))
+    verdict = all((ok1, ok2, ok3, ok4, ok5, ok6, ok7))
     print("selftest %s (v1_bak=%s overwrite=%s newfile_skip=%s outside_skip=%s "
-          "bash_sed=%s bash_readonly_skip=%s)"
-          % ("PASS" if verdict else "FAIL", ok1, ok2, ok3, ok4, ok5, ok6))
+          "bash_sed=%s bash_readonly_skip=%s p1_07_multi=%s)"
+          % ("PASS" if verdict else "FAIL", ok1, ok2, ok3, ok4, ok5, ok6, ok7))
     return 0 if verdict else 1
 
 

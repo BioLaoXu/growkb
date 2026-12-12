@@ -6,24 +6,32 @@ ws_hooks_dispatch.py — chain the sealed guard and naming guard for CodeBuddy h
 The sealed kernel file ws_guard_hook.py is never modified; this dispatcher only
 runs it as a subprocess and then applies ws_naming_guard.py on write/edit paths.
 
-v2（蓝图 Part III 防线 1/4，2026-12-11，任务卡 20261211_bio-agents-p0 实施）：
-- PreToolUse 入口先查物理熔断锁（任务级 <task>/.ws_state/.executor_halted.json +
-  会话级 $WS_TMP_ROOT/ws_executor_halted_<sid>.json），见锁即 exit 2 强制逼停；
-- 写类工具步数天花板（harness.executor_max_tool_calls，默认 50；40 预警）；
-- PreToolUse 连续被守卫拦截 >=3 次 → 自动写熔断锁（修复 EX-4 撞墙无上限）；
+v3（Fuse v3，熔断备忘 §6 权威规格，任务卡 20261212_fuse-v3-st1 实施）：
+- 步数预算接入 ws_fuse 单一状态文件（ws_fuse_<sid>.json，flock）：
+  · 单轮预算 turn_calls：>=turn_warn 经 additionalContext 温和提醒；
+    >=turn_max 触发 Turn Pause（exit 2 软暂停，不写任何硬锁、不计连撞）；
+    用户下轮发言由 prompt_guard.py 自动恢复；
+  · 跨轮 session_calls 仅软提醒 /compact，永不硬锁；
+  · 旧 executor_max_tool_calls 不再作为硬锁主键；
+- 连撞计数（consec_blocks）接入 ws_fuse：>=3 升 Level 2 Hard Halt
+  （reason_type=pretool_wall），任务级 .executor_halted.json 双落盘 + 幂等事件；
+- 物理熔断锁检查：任务级 <task>/.ws_state/.executor_halted.json +
+  会话级 ws_executor_halted_<sid>.json（兼容旧锁）+ ws_fuse hard_halted 状态。
+- 会话 id：宿主传入 > CODEBUDDY_SESSION_ID > pid_<ppid()>（不再共用 anonymous）。
 - 解锁：python3 ws_loop_guard.py reset --task-dir <任务目录>。
 """
 import argparse
-import datetime
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, Tuple
 
 BIN_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(BIN_DIR))
+
+import ws_fuse  # noqa: E402
+
 TOOL_NAME_ALIASES = {
     "Write": "write_to_file",
     "Edit": "replace_in_file",
@@ -33,19 +41,16 @@ TOOL_NAME_ALIASES = {
     "replace_in_file": "replace_in_file",
 }
 
-# ---- v2 常量：阈值接配置（harness.* > 内建默认），fail-open 回落 ----
-try:
-    import ws_config as _cfg  # noqa: F401  (# type: ignore)
-    WS_TMP_ROOT = os.environ.get("WS_TMP_ROOT") or _cfg.get("paths.tmp_root",
-                                                            default="/data/tmp")
-    _MAX_TOOL_CALLS = int(_cfg.get("harness.executor_max_tool_calls", default=50) or 50)
-    _WARN_TOOL_CALLS = int(_cfg.get("harness.executor_warn_tool_calls", default=40)
-                           or max(1, int(_MAX_TOOL_CALLS * 0.8)))
-    _MAX_CONSEC_BLOCKS = int(_cfg.get("harness.pretool_max_consecutive_blocks",
-                                      default=3) or 3)
-except Exception:
-    WS_TMP_ROOT = os.environ.get("WS_TMP_ROOT", "/data/tmp")
-    _MAX_TOOL_CALLS, _WARN_TOOL_CALLS, _MAX_CONSEC_BLOCKS = 50, 40, 3
+TURN_PAUSE_PAYLOAD = {
+    "ok": False,
+    "decision": "block",
+    "reason": "turn_paused",
+    "hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "block",
+        "permissionDecisionReason": ws_fuse.TURN_PAUSE_MSG,
+    },
+}
 
 HALT_BLOCK_PAYLOAD = {
     "ok": False,
@@ -55,7 +60,7 @@ HALT_BLOCK_PAYLOAD = {
         "hookEventName": "PreToolUse",
         "permissionDecision": "block",
         "permissionDecisionReason": (
-            "执行已被物理熔断（Level 2，.executor_halted.json 已落盘）。"
+            "🛑 执行已被物理熔断（Level 2，.executor_halted.json 已落盘）。"
             "仅主控升档（bio-executor-pro 接管）或人工确认后执行"
             "「python3 .ws/bin/ws_loop_guard.py reset --task-dir <任务目录>」解锁。"
         ),
@@ -63,121 +68,46 @@ HALT_BLOCK_PAYLOAD = {
 }
 
 
-def _session_id(stdin_obj: Dict[str, Any]) -> str:
-    sid = str(stdin_obj.get("session_id") or stdin_obj.get("sessionId")
-              or stdin_obj.get("conversation_id")
-              or os.environ.get("CODEBUDDY_SESSION_ID") or "anonymous")
-    return re.sub(r"[^\w-]", "", sid)[:80] or "anonymous"
+def _session_id(stdin_obj):
+    return ws_fuse.session_id(stdin_obj or {})
 
 
-def _infer_task_dir(text: str) -> str:
-    """从工具输入文本推断任务目录：找含 .meta.yaml 的祖先目录（最多上溯 8 层）。"""
-    if not text:
-        return ""
-    ws_root = str(BIN_DIR.parent.parent)
-    cand = re.findall(r"(?:/[\w.-]+){2,}", text)
-    cand.extend(re.findall(r"[\w.-]+/[\w.-]+(?:/[\w.-]+)*", text))
-    for p in cand:
-        p = p.rstrip("/")
-        probes = [p] if p.startswith("/") else [os.path.join(ws_root, p)]
-        for base in probes:
-            # 逐级上溯到最近的已存在祖先（路径可能尚未创建），再继续找 .meta.yaml
-            cur = base
-            while cur and not os.path.exists(cur):
-                parent = os.path.dirname(cur)
-                if parent == cur:
-                    cur = None
-                    break
-                cur = parent
-            if not cur:
-                continue
-            cur = cur if os.path.isdir(cur) else os.path.dirname(cur)
-            for _ in range(8):
-                if os.path.isfile(os.path.join(cur, ".meta.yaml")):
-                    return cur
-                parent = os.path.dirname(cur)
-                if parent == cur:
-                    break
-                cur = parent
-    return ""
+def _infer_task_dir(text):
+    return ws_fuse.infer_task_dir(text)
 
 
-def _read_json(path: str) -> Dict[str, Any]:
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
-
-
-def _write_json(path: str, data: Dict[str, Any]) -> None:
-    try:
-        d = os.path.dirname(path)
-        if d:
-            os.makedirs(d, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=1)
-    except Exception:
-        pass
-
-
-def _write_session_halt(sid: str, reason: str) -> None:
-    _write_json(os.path.join(str(WS_TMP_ROOT), "ws_executor_halted_%s.json" % sid),
-                {"halted": True, "reason": reason,
-                 "ts": datetime.datetime.now().isoformat(timespec="seconds"),
-                 "session": sid})
-
-
-def _check_halt(sid: str, tool_input: str) -> bool:
-    """防线 1：见物理熔断锁即 block。任务级锁由工具输入路径推断任务目录。"""
+def _check_halt(sid, tool_input):
+    """防线 1：见物理熔断锁即 block。任务级锁由工具输入路径推断任务目录；
+    会话级兼容旧命名锁；另查 ws_fuse hard_halted 状态。"""
     task_dir = _infer_task_dir(tool_input)
     if task_dir:
         tlock = os.path.join(task_dir, ".ws_state", ".executor_halted.json")
         if os.path.isfile(tlock):
             sys.stderr.write("[ws_hooks_dispatch] halt lock hit: %s\n" % tlock)
             return True
-    if os.path.isfile(os.path.join(str(WS_TMP_ROOT),
+    if os.path.isfile(os.path.join(str(ws_fuse.WS_TMP_ROOT),
                                    "ws_executor_halted_%s.json" % sid)):
         sys.stderr.write("[ws_hooks_dispatch] session halt lock hit for %s\n" % sid)
         return True
-    return False
-
-
-def _step_budget(sid: str) -> bool:
-    """防线 1：写类工具步数计数；达 WARN 预警（stderr）、达 MAX 写熔断锁并 block。"""
-    spath = os.path.join(str(WS_TMP_ROOT), "ws_toolcalls_%s.json" % sid)
-    st = _read_json(spath)
-    calls = int(st.get("calls", 0)) + 1
-    _write_json(spath, {"calls": calls,
-                        "ts": datetime.datetime.now().isoformat(timespec="seconds")})
-    if calls >= _MAX_TOOL_CALLS:
-        _write_session_halt(sid, "tool_calls>=%d" % _MAX_TOOL_CALLS)
-        return True
-    if calls >= _WARN_TOOL_CALLS:
-        sys.stderr.write("[ws_hooks_dispatch] 步数预警 %d/%d：接近执行步数天花板，"
-                         "请收束试错、汇报进展。\n" % (calls, _MAX_TOOL_CALLS))
-    return False
-
-
-def _consec_block_bump(sid: str) -> bool:
-    """防线 4：PreToolUse 连续被守卫拦截计数；达阈值自动写熔断锁。"""
-    bpath = os.path.join(str(WS_TMP_ROOT), "ws_blocks_%s.json" % sid)
-    st = _read_json(bpath)
-    blocks = int(st.get("consec_blocks", 0)) + 1
-    _write_json(bpath, {"consec_blocks": blocks})
-    if blocks >= _MAX_CONSEC_BLOCKS:
-        _write_session_halt(sid, "pretool_consecutive_blocks>=%d" % _MAX_CONSEC_BLOCKS)
+    st = ws_fuse.read_state(sid)
+    if st and st.get("hard_halted"):
+        sys.stderr.write("[ws_hooks_dispatch] ws_fuse hard_halted for %s\n" % sid)
         return True
     return False
 
 
-def _consec_block_reset(sid: str) -> None:
-    _write_json(os.path.join(str(WS_TMP_ROOT), "ws_blocks_%s.json" % sid),
-                {"consec_blocks": 0})
+def _consec_block_bump(sid, tool_input):
+    """防线 4：PreToolUse 连续被守卫拦截计数；达阈值自动 Hard Halt（pretool_wall，
+    任务级锁双落盘）。返回是否已硬锁。"""
+    task_dir = _infer_task_dir(tool_input)
+    return ws_fuse.block_bump(sid, task_dir) == "halt"
 
 
-def _load_payload(text: str) -> Dict[str, Any]:
+def _consec_block_reset(sid):
+    ws_fuse.block_reset(sid)
+
+
+def _load_payload(text):
     if not text:
         return {}
     try:
@@ -187,7 +117,7 @@ def _load_payload(text: str) -> Dict[str, Any]:
     return obj if isinstance(obj, dict) else {}
 
 
-def _run(script: str, args: list, stdin_text: str = "") -> Tuple[int, str, Dict[str, Any]]:
+def _run(script, args, stdin_text=""):
     proc = subprocess.run(
         [sys.executable, str(BIN_DIR / script), *args],
         input=stdin_text,
@@ -200,13 +130,26 @@ def _run(script: str, args: list, stdin_text: str = "") -> Tuple[int, str, Dict[
     return proc.returncode, proc.stdout, _load_payload(proc.stdout)
 
 
-def _blocked(returncode: int, payload: Dict[str, Any]) -> bool:
+def _blocked(returncode, payload):
     return returncode != 0 or payload.get("ok") is False or payload.get("decision") == "block"
 
 
-def _emit(payload: Dict[str, Any], returncode: int) -> int:
+def _emit(payload, returncode):
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
     return returncode if returncode else 2
+
+
+def _allow(hints):
+    payload = {"ok": True, "decision": "allow"}
+    hints = [h for h in hints if h]
+    if hints:
+        payload["hookSpecificOutput"] = {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "allow",
+            "additionalContext": " | ".join(hints),
+        }
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    return 0
 
 
 def main() -> int:
@@ -245,19 +188,28 @@ def main() -> int:
     canonical_tool = TOOL_NAME_ALIASES.get(tool_name, tool_name)
     sid = _session_id(stdin_obj)
 
-    # v2 防线 1：物理熔断锁先行——见锁即 exit 2 强制逼停
+    # v3 防线 1：物理熔断锁先行——见锁即 exit 2 强制逼停
     if _check_halt(sid, tool_input):
         return _emit(HALT_BLOCK_PAYLOAD, 2)
 
-    # v2 防线 1：步数天花板（写类工具计数；达上限写锁并 block）
-    if _step_budget(sid):
-        return _emit(HALT_BLOCK_PAYLOAD, 2)
+    # v3 Track 1：单轮预算（Turn Pause 软暂停不写硬锁、不计连撞；永不物理熔断）
+    hints = []
+    try:
+        action, hint = ws_fuse.turn_bump(sid)
+        if hint:
+            hints.append(hint)
+        if action == "pause":
+            return _emit(TURN_PAUSE_PAYLOAD, 2)
+        if action == "warn":
+            sys.stderr.write("[ws_hooks_dispatch] %s\n" % hint)
+    except Exception as exc:                              # noqa: BLE001 — fail-open
+        sys.stderr.write("[ws_hooks_dispatch] turn budget fail-open: %s\n" % exc)
 
     hook_args = ["pre-tool-use", "--tool-name", canonical_tool, "--tool-input", tool_input]
 
     rc, out, payload = _run("ws_guard_hook.py", hook_args, raw)
     if _blocked(rc, payload):
-        if _consec_block_bump(sid):
+        if _consec_block_bump(sid, tool_input):
             return _emit(HALT_BLOCK_PAYLOAD, 2)
         if out:
             sys.stdout.write(out)
@@ -266,7 +218,7 @@ def main() -> int:
 
     rc, out, payload = _run("ws_naming_guard.py", hook_args, raw)
     if _blocked(rc, payload):
-        if _consec_block_bump(sid):
+        if _consec_block_bump(sid, tool_input):
             return _emit(HALT_BLOCK_PAYLOAD, 2)
         if out:
             sys.stdout.write(out)
@@ -276,7 +228,7 @@ def main() -> int:
     # v3.6：第三道守卫——小写 .meta.yaml 补漏 / 契约自批拦截 / 封印与建卡硬护栏
     rc, out, payload = _run("ws_meta_guard.py", hook_args, raw)
     if _blocked(rc, payload):
-        if _consec_block_bump(sid):
+        if _consec_block_bump(sid, tool_input):
             return _emit(HALT_BLOCK_PAYLOAD, 2)
         if out:
             sys.stdout.write(out)
@@ -288,8 +240,7 @@ def main() -> int:
     _run("ws_script_snapshot.py", hook_args, raw)
 
     _consec_block_reset(sid)
-    sys.stdout.write(json.dumps({"ok": True, "decision": "allow"}, ensure_ascii=False) + "\n")
-    return 0
+    return _allow(hints)
 
 
 if __name__ == "__main__":

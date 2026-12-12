@@ -29,6 +29,7 @@ DEFAULTS = {
         "rawdata_root": "/data/rawdata",
         "database_root": "/data/database",
         "tmp_root": "/data/tmp",
+        "reporter_pkg_dir": "/data/InHousePackages/reporter",
         "deliver_subdir_tpl": "Analysis/{date}",
         "readonly_prefixes": ["/data/Report", "/data/rawdata", "/data/database"],
     },
@@ -66,6 +67,12 @@ DEFAULTS = {
         "min_seal_grade": 0.8,
         "loop_guard_max_failures": 3,
         "loop_guard_max_script_edits": 4,
+        # Fuse v3（§6.4）：单轮预算软暂停 + 会话级提醒（不再硬锁）
+        "turn_max_tool_calls": 40,
+        "turn_warn_tool_calls": 30,
+        "session_warn_tool_calls": 200,
+        "executor_max_tool_calls": 120,
+        "pretool_max_consecutive_blocks": 3,
         "contract_summary_max_lines": 30,
         "model_check_stale_days": 7,
         "gate_sub_timeout_sec": 120,
@@ -100,6 +107,10 @@ ENV_MAP = {
     "WS_MIN_SEAL_GRADE": ("harness.min_seal_grade", float),
     "WS_LOOP_MAX_FAIL": ("harness.loop_guard_max_failures", int),
     "WS_LOOP_MAX_EDIT": ("harness.loop_guard_max_script_edits", int),
+    # Fuse v3（§6.4）：单轮/会话预算阈值 env 覆写（测试与临时调参用）
+    "WS_TURN_MAX": ("harness.turn_max_tool_calls", int),
+    "WS_TURN_WARN": ("harness.turn_warn_tool_calls", int),
+    "WS_SESSION_WARN": ("harness.session_warn_tool_calls", int),
     "KB_HOOK_DEBUG": ("harness.debug_hooks", "bool"),
 }
 

@@ -21,6 +21,12 @@ WS = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(WS, ".ws", "bin")
 TMP_ROOT = os.environ.get("WS_TMP_ROOT", "/data/tmp")
 FIX = os.path.join(TMP_ROOT, "test_harness_v36")
+# v3 隔离（R-04 假阳性根因）：子进程（dispatch/ws_fuse/loop_guard）一律继承
+# WS_TMP_ROOT=FIX，熔断状态与夹具同住 fixture 根，跑完随 rmtree(FIX) 自清；
+# 不再读写真实会话的 /data/tmp/ws_fuse_<真实sid> 状态。
+os.environ["WS_TMP_ROOT"] = FIX
+TMP_ROOT = FIX
+os.makedirs(FIX, exist_ok=True)
 # 封存内核名（拼接构造，避免触发内容守卫误拦本文件）
 SEALED = ["ws_guard_" + "hook.py", "ws_be" + "nch.py",
           "ws_bio_" + "verifier.py", "ws_contract" + ".py"]
@@ -57,9 +63,17 @@ def write(path, text):
         fh.write(text)
 
 
+_DISP_SEQ = [0]
+
+
 def dispatch(payload, ctx_root):
+    # v3 隔离：每次 dispatch 用一次性 session id——防止用例间 consec_blocks 累积
+    # 触发 pretool_wall 硬锁（G-03 五连 block 用例会到 3），也绝不碰真实会话状态
+    _DISP_SEQ[0] += 1
     return run([sys.executable, os.path.join(BIN, "ws_hooks_dispatch.py"),
-                "pre-tool-use"], env={"CODEBUDDY_PROJECT_DIR": ctx_root},
+                "pre-tool-use"],
+               env={"CODEBUDDY_PROJECT_DIR": ctx_root,
+                    "CODEBUDDY_SESSION_ID": "t36_%d_%d" % (os.getpid(), _DISP_SEQ[0])},
                stdin=json.dumps(payload))
 
 
@@ -299,32 +313,47 @@ def t_g10_loop_guard():
     sid = "t_%d" % int(time.time())
     ev = lambda rcv: json.dumps({"session_id": sid, "tool_name": "execute_bash",
                                  "tool_response": {"exit_code": rcv}})
-    outs = [run([sys.executable, os.path.join(BIN, "ws_loop_guard.py")],
-                stdin=ev(1))[1] for _ in range(3)]
-    check("G-10a 连续 3 次失败熔断", "熔断" in outs[2], outs[2][:120])
-    st = json.load(open(os.path.join(TMP_ROOT, "ws_loop_state_%s.json" % sid),
-                        encoding="utf-8"))
-    check("G-10a2 熔断后计数清零", st.get("consec_fail") == 0, str(st)[:100])
-    run([sys.executable, os.path.join(BIN, "ws_loop_guard.py")],
-        stdin=json.dumps({"session_id": sid, "tool_name": "execute_bash",
-                          "tool_response": {"exit_code": 0}}))
-    st = json.load(open(os.path.join(TMP_ROOT, "ws_loop_state_%s.json" % sid),
-                        encoding="utf-8"))
-    ok_reset = st.get("consec_fail") == 0 and not st.get("script_edits")
+    lg = os.path.join(BIN, "ws_loop_guard.py")
+    outs = [run([sys.executable, lg], stdin=ev(1))[1] for _ in range(3)]
+    check("G-10a 连续 3 次失败熔断（Level 1 警告）", "熔断" in outs[2], outs[2][:120])
+
+    def fuse_state(s):
+        p = os.path.join(TMP_ROOT, "ws_fuse_%s.json" % s)
+        return json.load(open(p, encoding="utf-8")) if os.path.isfile(p) else {}
+
+    st = fuse_state(sid)
+    # v3 语义：Level 1 不清零计数器（清零即无法持续压警），且不落硬锁
+    check("G-10a2 Level1 不清零计数且未硬锁",
+          st.get("consec_fail", 0) >= 3 and not st.get("hard_halted"), str(st)[:100])
+    # 第 2 次触发（trip_count>=2）→ Level 2 Hard Halt
+    run([sys.executable, lg], stdin=ev(1))
+    st = fuse_state(sid)
+    check("G-10a3 trip>=2 升 Hard Halt", st.get("hard_halted") is True, str(st)[:100])
+    # 硬锁后 Progress-Aware 衰减冻结：成功不再清零、失败不再累加
+    run([sys.executable, lg], stdin=ev(0))
+    run([sys.executable, lg], stdin=ev(1))
+    st2 = fuse_state(sid)
+    ok_freeze = (st2.get("hard_halted") is True
+                 and st2.get("consec_fail", 0) == st.get("consec_fail", 0))
     sid2 = "e_%d" % int(time.time())
     outs2 = []
     for i in range(4):
-        _, o, _ = run([sys.executable, os.path.join(BIN, "ws_loop_guard.py")],
+        _, o, _ = run([sys.executable, lg],
                       stdin=json.dumps({"session_id": sid2, "tool_name": "write_to_file",
                                         "tool_input": {"file_path": "scripts/foo.R",
                                                        "content": "x"}}))
         outs2.append(o)
     check("G-10b 同脚本 4 次编辑返工熔断", "熔断" in outs2[3], outs2[3][:120])
-    check("G-10c 成功执行清零", ok_reset, str(st)[:100])
+    st3 = fuse_state(sid2)
+    ok_edits = (st3.get("script_edits", {}).get("scripts/foo.R", 0) >= 4
+                and st3.get("trip_count", 0) >= 1)
+    check("G-10c 硬锁冻结衰减 + 返工计数持久", ok_freeze and ok_edits,
+          str(st2)[:80] + " | " + str(st3)[:80])
     for s in (sid, sid2):
-        p = os.path.join(TMP_ROOT, "ws_loop_state_%s.json" % s)
-        if os.path.isfile(p):
-            os.remove(p)
+        for fam in ("ws_fuse_", "ws_executor_halted_"):
+            p = os.path.join(TMP_ROOT, "%s%s.json" % (fam, s))
+            if os.path.isfile(p):
+                os.remove(p)
 
 
 def t_g11_agents_sync():
