@@ -99,7 +99,7 @@ function render(){
     const [c, label] = S[t.status] || ['#9ca3af', t.status];
     const planned = t.status === 'planned';
     tb.insertAdjacentHTML('beforeend', `<tr>
-      <td><span class="tag" style="background:${c}">${label}</span></td>
+      <td><span class="tag" style="background:${c}">${label}</span>${t.halted?` <span class="tag" style="background:#dc2626" title="物理熔断：${esc(t.halted_reason||'Level 2')}">🔴 熔断</span>`:''}</td>
       <td><b>${esc(t.site || t.batch || '—')}</b>${t.site && t.batch ? ` <small class="mut">${esc(t.batch)}</small>` : ''}<br><small>${esc(t.contract || '—')}</small></td>
       <td><div class="clamp" title="${esc(t.request)}">${esc(t.request)||'—'}</div></td>
       <td>${sessCell(t.task_id)}</td>
@@ -111,6 +111,7 @@ function render(){
         <button data-act="editField" data-task="${esc(t.rel_path)}" data-cur="${esc(t.request||'')}">改需求</button>
         ${planned ? `<button class="danger" data-act="del" data-task="${esc(t.rel_path)}">删除</button>`:''}
         ${(t.status==='done'||t.status==='wip')?`<button data-act="deliver" data-task="${esc(t.rel_path)}">打包+交付</button>`:''}
+        ${t.halted?`<button class="danger" data-act="unhalt" data-task="${esc(t.rel_path)}">解锁</button>`:''}
       </td>
       <td><b class="path" title="${esc(absPath(t))}（点击复制）" onclick="copyTaskPath('${esc(t.task_id)}')">${esc(t.task_id)}</b></td>
       <td>${t.product||'—'}</td>
@@ -332,6 +333,10 @@ document.querySelector('#tasks tbody').addEventListener('click', e => {
   const act = btn.dataset.act;
   if (act === 'del'){   // UI 批次：二次点击确认；后端 confirm 契约不变（前端代填）
     armConfirm(btn, '确认删除?', () => post('/api/delete', {task, confirm:'DELETE'}));
+    return;
+  }
+  if (act === 'unhalt'){   // P2：熔断一键解锁——二次点击确认；后端唯一动作 ws_loop_guard.py reset
+    armConfirm(btn, '确认解锁?', () => post('/api/unhalt', {task, confirm:'UNHALT'}));
     return;
   }
   const fn = {receipt, editStatus, editField, deliver}[act];

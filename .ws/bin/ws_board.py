@@ -89,6 +89,18 @@ def scan_tasks():
         d = {k: str(t.get(k)) if t.get(k) is not None else None for k in keys}
         d['request'] = (d.get('request') or '').replace('\n',' ')[:70]
         d['receipt_accepted'] = (t.get('rel_path') or '') in accepted
+        # P2（20261212_p2-snap-halt）：熔断红标——探测任务级 .executor_halted.json 存在性
+        hlock = os.path.join(ROOT, t.get('rel_path') or '', '.ws_state',
+                             '.executor_halted.json')
+        if os.path.isfile(hlock):
+            try:
+                with open(hlock, encoding='utf-8') as _fh:
+                    _hj = json.load(_fh)
+                d['halted'], d['halted_reason'] = True, str(_hj.get('reason') or '')
+            except Exception:
+                d['halted'], d['halted_reason'] = True, ''
+        else:
+            d['halted'], d['halted_reason'] = False, ''
         out.append(d)
     return out
 
@@ -570,6 +582,7 @@ class Handler(SimpleHTTPRequestHandler):
                  '/api/ignore':self.api_ignore,'/api/deliver':self.api_deliver,'/api/receipt':self.api_receipt,
                  '/api/trash/restore':self.api_trash_restore,
                  '/api/trash/purge':self.api_trash_purge,
+                 '/api/unhalt':self.api_unhalt,
                  '/api/session/bind':self.api_session_bind}
         fn = table.get(path)
         if not fn: return self._json({'ok':False,'error':'未知接口 '+path},404)
@@ -901,6 +914,26 @@ class Handler(SimpleHTTPRequestHandler):
             return {'ok': False, 'error': '彻底删除不可恢复，confirm 必须为 DELETE'}
         shutil.rmtree(src)
         return {'ok': True, 'note': '已彻底删除 ' + name}
+
+    def api_unhalt(self, b):
+        """POST /api/unhalt（P2）：人工一键解锁熔断任务。后端唯一动作 =
+        ws_loop_guard.py reset --task-dir <卡>（同时清会话计数器）。
+        该端点由浏览器人工点击触发（armConfirm 二次确认 + confirm=UNHALT 双保险）；
+        Agent 会话不得调用本端点绕过物理熔断——熔断后的自锁闭环仍由人工决策解除。"""
+        tp = self._resolve_task_dir(b.get('task'))
+        if not tp:
+            return {'ok': False, 'error': '任务不存在或路径越界：' + str(b.get('task'))}
+        if b.get('confirm') != 'UNHALT':
+            return {'ok': False, 'error': '解锁须二次确认（confirm 必须为 UNHALT）'}
+        if not os.path.isfile(os.path.join(tp, '.ws_state', '.executor_halted.json')):
+            return {'ok': False, 'error': '该任务没有任务级熔断锁，无需解锁'
+                    '（会话级锁请用终端执行 ws_loop_guard.py reset）'}
+        rc, out = run(['python3', ROOT + '/.ws/bin/ws_loop_guard.py',
+                       'reset', '--task-dir', tp])
+        if rc:
+            return {'ok': False, 'error': 'reset 执行失败（rc=%s）' % rc, 'log': out or ''}
+        return {'ok': True, 'note': '已解锁 ' + str(b.get('task')) +
+                '（任务级熔断锁已清除，计数器已重置）'}
 
     def api_deliver(self, b):
         tp = self._resolve_task_dir(b.get('task'))

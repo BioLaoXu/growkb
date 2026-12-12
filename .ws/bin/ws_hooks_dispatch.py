@@ -283,6 +283,10 @@ def main() -> int:
             return rc if rc else 2
         return _emit({"ok": False, "decision": "block", "reason": "meta_guard_blocked"}, rc)
 
+    # P2（任务卡 20261212_p2-snap-halt）：放行前脚本覆写快照——只读+复制，
+    # 零拦截语义（内部全捕获恒 exit 0），失败不阻断守卫链放行。
+    _run("ws_script_snapshot.py", hook_args, raw)
+
     _consec_block_reset(sid)
     sys.stdout.write(json.dumps({"ok": True, "decision": "allow"}, ensure_ascii=False) + "\n")
     return 0

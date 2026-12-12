@@ -68,7 +68,12 @@
 | B | 解自锁：dispatch 第 0 道对 `ws_loop_guard.py reset` 命令开豁免 | ws_hooks_dispatch.py | Agent 可自解锁，减少人工介入 | 削弱物理锁刚性——熔断后 Agent 若不整改就自解锁，防线形同虚设；需配"熔断后必须用户确认"的软约束 |
 | C | 补 DGM bash 正则缺口：`cat >`、`tee`、`python -c`、`dd` 写文件手法 | ws_guard_hook.py | 堵绕过 | 误伤面同步扩大（命令文本含这些词+文件名的合法 bash 会被拦）；当日未动是刻意保守 |
 | D | 修 meta_guard 词面量误拦：写命令词（tee/truncate 等）出现在命令**说明文本**里即把全命令的 .yaml token 当写目标；应收紧为"写动词后紧跟目标 token"才判 | ws_meta_guard.py（非密封清单成员） | 消除当日实测误拦（notes 里含 `cat>/tee` 字样即炸） | 改动风险低，需正反例回归 |
-| E | 观测性：ControlTower 看板聚合 loop_events.jsonl + 计数器快照 | P2 批次（未开工） | 熔断前可见预警，事后可回放 | 纯新增，无风险 |
+| E | 观测性：ControlTower 看板聚合 loop_events.jsonl + 计数器快照 | **已实施**（P2，20261212_p2-snap-halt 卡）：看板任务行 🔴 熔断红标（`scan_tasks` 探测 `.executor_halted.json`）+ `/api/unhalt` 一键人工解锁（armConfirm 二次确认 + `confirm=UNHALT` 双保险，后端唯一动作=`ws_loop_guard.py reset`） | 熔断前可见预警，事后可回放 | 纯新增，无风险 |
 | F | 两套步数计数二合一（ws_toolcalls_ 与 ws_loop_state.tool_calls 语义重复） | 两脚本 | 消除双重计数不一致 | 内核改动，收益中等 |
 
 **当日证据**：①两度 `tool_calls>=50` 熔断（21:57 与 23 时许，reason 均落锁文件）；②DGM v1 全文扫描 6 例误伤 + consec_blocks 连锁；③meta_guard 写命令词字面量误拦 `ws_meta.py patch` 一次（去掉说明文字中的字面量后同命令通过）；④本文首稿因含大写 META 字面量被防线 3 误拦一次，改述后通过——防线 3 的载荷全文匹配与 DGM v1 同款问题，可并入方案 D 一并评估。
+
+## 5. P2 落地补充（2026-12-12，任务卡 scratch/202612/20261212_p2-snap-halt）
+
+- **脚本覆写自动快照**：新脚本 `.ws/bin/ws_script_snapshot.py`（永不拦截，恒 exit 0），由 `ws_hooks_dispatch.py` 在三道守卫全部放行后、`_consec_block_reset` 前调用；写类工具（Write/Edit/Bash）覆写任务卡 `scripts/NN_*.{R,py,sh}` 既有文件前，把当前版本复制到 `<task>/.ws_state/backups/<script>.bak`（单份覆写）+ `snapshots.log` 审计行。bash 侧写动词判定：`>`/`>>` 紧跟目标；`tee/cp/mv/rsync/install` 动词段内出现目标；`sed -i` 允许 ≤3 个中间参数；纯读命令与卡外路径不触发。
+- **看板熔断观测**：`ws_board.py` `scan_tasks` 增 `halted/halted_reason` 字段；`POST /api/unhalt`（人工二次确认）= 唯一后端动作 `ws_loop_guard.py reset --task-dir <卡>`；`app.js` 任务行红标 + 解锁按钮。该端点仅供浏览器人工触发，不构成 Agent 绕过物理熔断的通道（自锁闭环语义不变）。
