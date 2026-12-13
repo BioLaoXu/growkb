@@ -299,7 +299,9 @@ def _build_recipe(task_dir: Path, meta: Dict[str, Any], contract: Dict[str, Any]
     params = {k: v for k, v in list(params.items())[:8] if v is not None}
 
     keywords: List[str] = []
-    for tok in re.findall(r"[a-z0-9]{2,}", (slug + " " + product + " " + task_pattern).lower()):
+    # GAP-04：复用 R-10 tokenize_terms（英文 token + 中文 2-gram）——
+    # 纯中文 task_pattern 不再产出空 keywords
+    for tok in _mem.tokenize_terms(slug + " " + product + " " + task_pattern):
         if tok not in keywords:
             keywords.append(tok)
     keywords = keywords[:8]
@@ -453,9 +455,7 @@ def cmd_extract(args) -> int:
 
 
 # ---------------------------------------------------------------- advise
-
-def _tokenize(text: str) -> set:
-    return set(re.findall(r"[a-z0-9]{2,}", str(text).lower()))
+# GAP-04：死函数 _tokenize 删除（唯一事实源为 ws_memory.tokenize_terms）
 
 
 def cmd_advise(args) -> int:
@@ -558,7 +558,12 @@ def cmd_advise(args) -> int:
                 continue
             trigs = [_mem.normalize_trigger(t) for t in _mem.parse_triggers(item.get("trigger"))]
             qn = _mem.normalize_trigger(args.query)
+            # GAP-04：精确命中权重不变；词元交集非空计次级命中 0.5（与 search 口径一致）
             hits = sum(1 for t in trigs if t and (t in qn or qn in t))
+            if not hits:
+                q_tokens = set(_mem.tokenize_terms(args.query))
+                hits = sum(0.5 for t in trigs
+                           if t and q_tokens & set(_mem.tokenize_terms(t)))
             # R-11：.staging 待审记忆乘 0.6 权重（与 search 口径一致）
             stage_weight = 0.6 if is_stg else 1.0
             score = stage_weight * _mem.compute_memt_retention_energy(item, now) * (
@@ -789,6 +794,18 @@ def cmd_rehabilitate(args) -> int:
 
         def _mut(data):
             r = data.setdefault("recipes", {}).setdefault(args.recipe, {})
+            # GAP-03（EAL v2 复核 2026-12-13）：只改状态不清反例 → record-usage 的
+            # cx < NEEDS_REVIEW_THRESHOLD 门永久卡死，平反后无法再次晋升。
+            # 归档旧反例保留审计链，当前周期从 0 重新累计。
+            cxs = r.get("counterexample_tasks") or []
+            if cxs:
+                arch = r.setdefault("archived_counterexamples", [])
+                arch.append({"archived_at": today(), "at_rehabilitate": True,
+                             "tasks": cxs})
+                r["archived_counterexample_count"] = \
+                    int(r.get("archived_counterexample_count") or 0) + len(cxs)
+            r["counterexample_tasks"] = []
+            r["counterexample_count"] = 0
             r["status"] = "active"
             r["rehabilitated_at"] = today()
             r["rehabilitation_note"] = note[:200]
@@ -926,8 +943,11 @@ def cmd_audit(args) -> int:
                 staging_mems.append(sid)
                 continue
             rec = (ledger.get("memories") or {}).get(sid) or {}
-            legacy = int(item.get("hits", item.get("retrieved_hits", 0)) or 0)
-            if int(rec.get("hits") or 0) + legacy == 0 \
+            # GAP-05：复用 R-15 公共口径（effective_hits/union_applied_tasks）——
+            # 有效命中为零且无任何应用记录（YAML ∪ 账本）且超 180 天才判 stale，
+            # 消除"有应用记录但 hits=0 被误判陈旧"的双套统计分裂。
+            if _mem.effective_hits(item, rec) == 0 \
+                    and not _mem.union_applied_tasks(item, rec) \
                     and _created_epoch(item, fpath) < stale_cut:
                 stale_mems.append(sid)
 

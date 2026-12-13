@@ -46,6 +46,10 @@ def check(name, cond, detail=""):
 
 def run(argv, env=None, stdin=None, timeout=120, cwd=None):
     e = dict(os.environ)
+    # GAP-02（EAL v2 复核 2026-12-13）：harness 夹具任务位于 /data/tmp 夹具根，
+    # 不得经 seal→extract/record-usage 把夹具配方写进生产 .kb（双保险之一；
+    # 另一道 ws_meta.seal_task 的 task-outside-ws commonpath 防呆独立生效）。
+    e["WS_SKIP_EAL_EXTRACT"] = "1"
     if env:
         e.update(env)
     p = subprocess.run(argv, capture_output=True, text=True,

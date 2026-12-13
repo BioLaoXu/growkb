@@ -229,9 +229,11 @@ def _strip_inline_comment(raw):
 def _load_yaml_file(path):
     try:
         import yaml
-        return yaml.safe_load(open(path, encoding="utf-8")) or {}
+        with open(path, encoding="utf-8") as fh:
+            return yaml.safe_load(fh) or {}
     except ImportError:
-        return _minimal_yaml(open(path, encoding="utf-8").read())
+        with open(path, encoding="utf-8") as fh:
+            return _minimal_yaml(fh.read())
 
 
 def load_config(root=None, use_env=True):

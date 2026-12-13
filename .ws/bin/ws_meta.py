@@ -402,7 +402,9 @@ def kb_snapshot():
 def _read_sessions(mp):
     """读取 META 里的 sessions 列表；不存在/解析失败返回空列表。"""
     try:
-        loaded = load_simple_yaml(open(mp, encoding='utf-8').read()).get('sessions')
+        loaded = None
+        with open(mp, encoding='utf-8') as _fh:
+            loaded = load_simple_yaml(_fh.read()).get('sessions')
     except Exception:
         return []
     return [s for s in loaded if isinstance(s, dict)] if isinstance(loaded, list) else []
@@ -545,45 +547,63 @@ def seal_task(task_dir, grade=None, no_memory=False, force_reason=None):
         if os.path.isfile(_learn):
             _py = _shutil.which(str(_cfg_get('tools.python', 'python3') or 'python3')) or sys.executable
             _tmo = int(_cfg_get('harness.gate_sub_timeout_sec', 120) or 120)
-            _p1 = _sp.run([_py, _learn, 'extract', '--task-dir', task_dir],
-                          capture_output=True, text=True, timeout=_tmo)
-            try:
-                _x = json.loads(_p1.stdout or '{}')
-            except Exception:
-                _x = {}
-            if _p1.returncode != 0:
-                eal_status, eal_reason = 'failed', (_p1.stderr or '')[-200:]
-            elif _x.get('reused'):
-                eal_status, eal_reason = 'reused', str(_x.get('recipe') or '')
-            elif _x.get('ok') and not _x.get('skipped'):
-                eal_status = 'extracted'
+            # GAP-02（EAL v2 复核 2026-12-13）：夹具污染生产 .kb 双保险防呆——
+            # A) WS_SKIP_EAL_EXTRACT=1：回归夹具显式退出沉淀通道；
+            # B) 任务目录不在本工作区 ROOT 之下（如 /data/tmp 下的 harness 夹具）：
+            #    外部任务不得经 extract/record-usage 把夹具配方/记账写进生产 .kb。
+            # 两者均只跳过 EAL 沉淀（eal_status=skipped 且标注原因），seal 本体与
+            # 测试断言强度不变；test_eal 沙箱副本 ROOT 自洽，不受影响。
+            _eal_skip, _eal_skip_reason = False, ''
+            if str(os.environ.get('WS_SKIP_EAL_EXTRACT', '') or '').strip() == '1':
+                _eal_skip, _eal_skip_reason = True, 'env-skip(WS_SKIP_EAL_EXTRACT=1)'
             else:
-                eal_status, eal_reason = 'skipped', str(_x.get('reason') or 'no-output')
-            _sp.run([_py, _learn, 'record-usage', '--task-dir', task_dir,
-                     '--outcome', 'pass'], capture_output=True, text=True, timeout=_tmo)
-            # EAL Step5.6：loop_trip 记账（守卫侧 loop_guard v3 落 loop_events，seal 时点补记；
-            # (task_id, outcome) 去重防重复；R-06 归因：fast_fail/OOM/env_fatal → env_oom，其余 → unknown）
-            _st = os.path.join(task_dir, '.ws_state')
-            if os.path.isfile(os.path.join(_st, 'loop_events.jsonl')) or \
-                    os.path.isfile(os.path.join(_st, '.executor_halted.json')):
-                _halt_blob = ''
-                _hf = os.path.join(_st, '.executor_halted.json')
-                if os.path.isfile(_hf):
-                    _halt_blob = open(_hf, encoding='utf-8', errors='ignore').read().lower()
-                _le = os.path.join(_st, 'loop_events.jsonl')
-                if os.path.isfile(_le):
-                    try:
-                        with open(_le, encoding='utf-8', errors='ignore') as _fh:
-                            _halt_blob += _fh.read()[-4000:].lower()
-                    except Exception:
-                        pass
-                if 'oom' in _halt_blob or 'fast_fail' in _halt_blob or 'env_fatal' in _halt_blob:
-                    _lc = 'env_oom'
+                try:
+                    if os.path.commonpath([os.path.abspath(task_dir), ROOT]) != ROOT:
+                        _eal_skip, _eal_skip_reason = True, 'task-outside-ws'
+                except ValueError:
+                    _eal_skip, _eal_skip_reason = True, 'task-outside-ws'
+            if not _eal_skip:
+                _p1 = _sp.run([_py, _learn, 'extract', '--task-dir', task_dir],
+                              capture_output=True, text=True, timeout=_tmo)
+                try:
+                    _x = json.loads(_p1.stdout or '{}')
+                except Exception:
+                    _x = {}
+                if _p1.returncode != 0:
+                    eal_status, eal_reason = 'failed', (_p1.stderr or '')[-200:]
+                elif _x.get('reused'):
+                    eal_status, eal_reason = 'reused', str(_x.get('recipe') or '')
+                elif _x.get('ok') and not _x.get('skipped'):
+                    eal_status = 'extracted'
                 else:
-                    _lc = 'unknown'
+                    eal_status, eal_reason = 'skipped', str(_x.get('reason') or 'no-output')
                 _sp.run([_py, _learn, 'record-usage', '--task-dir', task_dir,
-                         '--outcome', 'loop_trip', '--reason-code', _lc],
-                        capture_output=True, text=True, timeout=_tmo)
+                         '--outcome', 'pass'], capture_output=True, text=True, timeout=_tmo)
+                # EAL Step5.6：loop_trip 记账（守卫侧 loop_guard v3 落 loop_events，seal 时点补记；
+                # (task_id, outcome) 去重防重复；R-06 归因：fast_fail/OOM/env_fatal → env_oom，其余 → unknown）
+                _st = os.path.join(task_dir, '.ws_state')
+                if os.path.isfile(os.path.join(_st, 'loop_events.jsonl')) or \
+                        os.path.isfile(os.path.join(_st, '.executor_halted.json')):
+                    _halt_blob = ''
+                    _hf = os.path.join(_st, '.executor_halted.json')
+                    if os.path.isfile(_hf):
+                        _halt_blob = open(_hf, encoding='utf-8', errors='ignore').read().lower()
+                    _le = os.path.join(_st, 'loop_events.jsonl')
+                    if os.path.isfile(_le):
+                        try:
+                            with open(_le, encoding='utf-8', errors='ignore') as _fh:
+                                _halt_blob += _fh.read()[-4000:].lower()
+                        except Exception:
+                            pass
+                    if 'oom' in _halt_blob or 'fast_fail' in _halt_blob or 'env_fatal' in _halt_blob:
+                        _lc = 'env_oom'
+                    else:
+                        _lc = 'unknown'
+                    _sp.run([_py, _learn, 'record-usage', '--task-dir', task_dir,
+                             '--outcome', 'loop_trip', '--reason-code', _lc],
+                            capture_output=True, text=True, timeout=_tmo)
+            else:
+                eal_status, eal_reason = 'skipped', _eal_skip_reason
     except Exception as _e:
         eal_status, eal_error = 'failed', str(_e)[:200]
         sys.stderr.write('[ws_meta] EAL extract/record-usage fail-open: %s\n' % _e)
@@ -598,7 +618,9 @@ def seal_task(task_dir, grade=None, no_memory=False, force_reason=None):
     tid = ''
     mp = os.path.join(task_dir, '.meta.yaml')
     if os.path.isfile(mp):
-        m = re.search(r'^id:\s*(\S+)', open(mp, encoding='utf-8').read(), re.M)
+        m = None
+        with open(mp, encoding='utf-8') as _fh:
+            m = re.search(r'^id:\s*(\S+)', _fh.read(), re.M)
         tid = m.group(1) if m else ''
     extracted = False
     mem_yaml_paths = []
@@ -655,10 +677,19 @@ def seal_task(task_dir, grade=None, no_memory=False, force_reason=None):
         r2['memory_warning'] = ('本任务尚无提炼经验条目——请提炼 0-3 条（ws_memory.py add，'
                                 '默认进 staging）或确认确无新经验后加 --no-memory 重跑；'
                                 '或由 seal 自动触发的 EAL extract 抽离 Recipe 满足沉淀要求')
-    if resistance and not mem_via_yaml and not no_memory:
-        r2['resistance_memory_required'] = ('本任务存在阻力信号（熔断/打回/返工），但尚无关联的'
-                                            '.staging 避坑草稿——EAL extract 应已自动起草，'
-                                            '请人工补充完善后 promote')
+    if resistance and not no_memory:
+        # GAP-05（EAL v2 复核 2026-12-13）：与 extracted 语义对齐——
+        # ①完全无沉淀（not extracted）才触发 required 硬提醒；
+        # ②已抽离 Recipe 但无 .staging 草稿（eal_recipe 且 not mem_via_yaml）
+        #   降级为 hint，消除"extracted=True 却提示无沉淀"的同屏矛盾。
+        if not extracted:
+            r2['resistance_memory_required'] = ('本任务存在阻力信号（熔断/打回/返工），但尚无关联的'
+                                                '.staging 避坑草稿——EAL extract 应已自动起草，'
+                                                '请人工补充完善后 promote')
+        elif not mem_via_yaml:
+            r2['resistance_memory_hint'] = ('本次阻力经验已抽离 EAL Recipe；建议补充一条'
+                                            '.kb/memory/.staging 避坑草稿（ws_memory.py add）'
+                                            '并人工 promote，形成 Recipe+Memory 双沉淀')
     return r2
 
 

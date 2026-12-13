@@ -74,7 +74,8 @@ def load_contract(task_dir):
         return None, path
     try:
         import yaml
-        data = yaml.safe_load(open(path, encoding="utf-8")) or {}
+        with open(path, encoding="utf-8") as fh:
+            data = yaml.safe_load(fh) or {}
         return (data if isinstance(data, dict) else {}), path
     except Exception:
         return {}, path
@@ -152,7 +153,8 @@ def _load_preapprove_ledger():
         return None, "预授权台账 %s 不存在（须由用户创建/维护）" % os.path.relpath(p, WS_ROOT)
     try:
         import yaml
-        data = yaml.safe_load(open(p, encoding="utf-8")) or {}
+        with open(p, encoding="utf-8") as fh:
+            data = yaml.safe_load(fh) or {}
     except Exception as e:
         return None, "预授权台账解析失败：%s" % e
     if not isinstance(data, dict):
@@ -266,7 +268,8 @@ def _check_preapprove(task_dir, contract, cpath, ref, st):
     receipt_path = os.path.join(st, ".contract_preapproved.json")
     if os.path.isfile(receipt_path):
         try:
-            existing = json.load(open(receipt_path, encoding="utf-8"))
+            with open(receipt_path, encoding="utf-8") as fh:
+                existing = json.load(fh)
         except Exception:
             existing = None
         if isinstance(existing, dict):
@@ -310,7 +313,8 @@ def check_contract(task_dir, profile):
         if not os.path.isfile(receipt_p):
             return False, "批准凭据 .ws_state/.contract_approved.json 不存在（须用户终端执行 approve）"
         try:
-            receipt = json.load(open(receipt_p, encoding="utf-8"))
+            with open(receipt_p, encoding="utf-8") as fh:
+                receipt = json.load(fh)
         except Exception as e:
             return False, "批准凭据解析失败：%s" % e
         cur_sha = sha256_file(cpath)
@@ -480,7 +484,8 @@ def check_evidence(task_dir, profile):
         stripped = re.sub(r"^(?:results|tables)/", "", rel)
         if stripped != rel and stripped != os.path.basename(p):
             tables.setdefault(stripped, []).append(p)  # 与 basename 同名时勿重复登记
-    text = open(rp, encoding="utf-8", errors="replace").read()
+    with open(rp, encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
     keys = EVIDENCE_KEY_RE.findall(text)
     fails = []
     for name, attrs in keys:
@@ -520,7 +525,8 @@ def check_review(task_dir, profile, mode):
         return False, ("独立冷审裁决缺失：先由 bio-reviewer 只读冷审，"
                        "再 ws_gate.py record-review 落盘")
     try:
-        verdict = json.load(open(rp, encoding="utf-8"))
+        with open(rp, encoding="utf-8") as fh:
+            verdict = json.load(fh)
     except Exception as e:
         return False, "REVIEW_VERDICT.json 解析失败：%s" % e
     if verdict.get("verdict") != "pass":
@@ -602,16 +608,21 @@ def cmd_approve(args):
     st = state_dir(task_dir)
     receipt_p = os.path.join(st, ".contract_approved.json")
     if args.revoke:
-        if os.path.isfile(receipt_p):
-            os.remove(receipt_p)
-            # R-04（EAL v2）：预授权回执同步作废——解锁预授权任务的契约冻结闭环
-            _ppr = os.path.join(st, ".contract_preapproved.json")
-            if os.path.isfile(_ppr):
-                os.remove(_ppr)
+        # GAP-01（EAL v2 复核 2026-12-13）：两凭据独立检查——纯预授权任务只有
+        # .contract_preapproved.json，此前嵌套在 isfile(receipt_p) 内导致 revoke
+        # 返回"无批准凭据可作废"、预授权契约死锁。任一删除即视为成功。
+        revoked_files = []
+        for _cred in (receipt_p,
+                      os.path.join(st, ".contract_preapproved.json")):
+            if os.path.isfile(_cred):
+                os.remove(_cred)
+                revoked_files.append(os.path.basename(_cred))
+        if revoked_files:
             # v3.7 修复（BUG-6.2）：凭据作废的同时把 approved 翻回 false——否则解冻后
             # Agent 全量覆写修订契约时残留 approved: true 会被自批守卫拦死
             try:
-                text = open(cpath, encoding="utf-8").read()
+                with open(cpath, encoding="utf-8") as fh:
+                    text = fh.read()
                 new_text, n = re.subn(r"^approved:\s*(?:true|yes|1)(\s+#.*)?\s*$",
                                       "approved: false", text, count=1, flags=re.M)
                 if n:
@@ -619,6 +630,7 @@ def cmd_approve(args):
             except Exception:
                 pass
             print(json.dumps({"ok": True, "revoked": True,
+                              "revoked_files": revoked_files,
                               "hint": "凭据已作废，契约解冻（approved 已翻回 false）；修订后重跑 approve 重批"},
                              ensure_ascii=False))
             return 0
@@ -637,7 +649,8 @@ def _approve_core(cpath, receipt_p):
     模板契约静默翻不转且仍报 ok:true；哈希在翻转前计算，翻转成功后文件哈希必变，
     凭据与门禁现算哈希必不一致。CLI 入口的 TTY/会话烙印守卫不在此函数内。
     """
-    text = open(cpath, encoding="utf-8").read()
+    with open(cpath, encoding="utf-8") as fh:
+        text = fh.read()
     new_text, n = re.subn(r"^approved:\s*false(\s+#.*)?\s*$", "approved: true", text,
                           count=1, flags=re.M)
     flipped = bool(n)
@@ -777,7 +790,8 @@ def cmd_preapprove_suggest(args):
             cpath = os.path.join(dirpath, "contract.yaml")
             if os.path.isfile(cpath):
                 try:
-                    ctext = open(cpath, encoding="utf-8").read()
+                    with open(cpath, encoding="utf-8") as fh:
+                        ctext = fh.read()
                     pm = re.search(r"^profile:\s*(\S+)", ctext, re.M)
                     if pm:
                         g["profiles"].add(pm.group(1).strip().strip("'\""))
@@ -792,7 +806,8 @@ def cmd_preapprove_suggest(args):
     if os.path.isfile(lp):
         try:
             import yaml as _yaml
-            d = _yaml.safe_load(open(lp, encoding="utf-8").read())
+            with open(lp, encoding="utf-8") as fh:
+                d = _yaml.safe_load(fh.read())
             if isinstance(d, dict):
                 entries = [e for e in (d.get("entries") or []) if isinstance(e, dict)]
         except Exception as e:
@@ -937,7 +952,8 @@ def run_gate(args):
     rp = os.path.join(state_dir(task_dir), "REVIEW_VERDICT.json")
     if os.path.isfile(rp):
         try:
-            receipt["review_sha256"] = json.load(open(rp, encoding="utf-8")).get("scripts_sha256")
+            with open(rp, encoding="utf-8") as fh:
+                receipt["review_sha256"] = json.load(fh).get("scripts_sha256")
         except Exception:
             pass
     atomic_write_json(os.path.join(state_dir(task_dir), ".gate_receipt.json"), receipt)

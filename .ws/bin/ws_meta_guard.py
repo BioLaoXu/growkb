@@ -141,7 +141,9 @@ def _task_status(task_dir):
     if not os.path.isfile(mp):
         return None
     try:
-        m = re.search(r"^status:\s*(\S+)", open(mp, encoding="utf-8").read(), re.M)
+        m = None
+        with open(mp, encoding="utf-8") as _fh:
+            m = re.search(r"^status:\s*(\S+)", _fh.read(), re.M)
         return m.group(1) if m else ""
     except Exception:
         return None
@@ -247,7 +249,9 @@ def check_write_tool(tool_name, params, root):
 def _write_targets(cmd):
     """提取命令中带写入意图的 .meta.yaml / contract.yaml / 预授权台账目标 token。"""
     targets = []
-    for m in re.finditer(r"(?:>\s*|>>\s*)([^\s;|&]+)", cmd):
+    # GAP-15d（EAL v2 复核 2026-12-13）：交替必须 ">>" 在前——原 "(?:>\s*|>>\s*)"
+    # 对 ">>" 命中第一个 ">" 且捕获组只拿到 ">"，追加重定向目标全漏（绕过 R-04）。
+    for m in re.finditer(r"(?:>>\s*|>\s*)([^\s;|&]+)", cmd):
         tgt = m.group(1).strip("'\"")
         if META_RE.search(tgt) or CONTRACT_RE.search(tgt) or PREAPPROVE_TARGET_RE.search(tgt):
             targets.append(tgt)

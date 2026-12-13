@@ -158,7 +158,8 @@ def parse_triggers(v: Any) -> List[str]:
         return []
     if isinstance(v, (list, tuple)):
         return [str(x).strip() for x in v if str(x).strip()]
-    return [t for t in re.split(r"[,;;\s]+", str(v)) if t.strip()]
+    # GAP-04：补中文分隔符（，；、）——原正则 ASCII 分号重复且漏中文标点
+    return [t for t in re.split(r"[,;，；、\s]+", str(v)) if t.strip()]
 
 
 def tokenize_terms(text: str) -> List[str]:
@@ -639,7 +640,13 @@ def main() -> None:
                 continue
 
             triggers = [normalize_trigger(t) for t in parse_triggers(item.get("trigger"))]
+            # GAP-04：精确命中（整句互包含）权重不变；词元交集非空计次级命中 0.5，
+            # 兑现 R-10 tokenize_terms 的词面召回（短语/语序变体不再退化漏检）。
             trig_hits = sum(1 for t in triggers if t and (t in q_norm or q_norm in t))
+            if not trig_hits:
+                q_tokens = set(tokenize_terms(args.query))
+                trig_hits = sum(0.5 for t in triggers
+                                if t and q_tokens & set(tokenize_terms(t)))
             sim_2gram = jaccard_2gram(args.query, str(item.get("content", "")))
             energy = compute_memt_retention_energy(item, now_ts)
 
