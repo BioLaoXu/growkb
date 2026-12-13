@@ -182,7 +182,9 @@ class FuseT5PretoolTaskLock(unittest.TestCase):
         self.assertEqual(data.get("session"), sid)
         _dispatch(block, ctx, sid)                     # 第 4 次：check_halt 拦，不新增事件
         ev = os.path.join(task, ".ws_state", "loop_events.jsonl")
-        lines = open(ev, encoding="utf-8").read().splitlines()
+        # OPT-01（EAL v2 终验）：with 化消除 ResourceWarning
+        with open(ev, encoding="utf-8") as _evfh:
+            lines = _evfh.read().splitlines()
         self.assertEqual(len(lines), 1)
         self.assertIn("level2_halt", lines[0])
 

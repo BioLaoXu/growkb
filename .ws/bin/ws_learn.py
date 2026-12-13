@@ -556,14 +556,18 @@ def cmd_advise(args) -> int:
             # R-11：占位草稿降噪——needs_refinement 草稿与 eal-auto-draft 占位不推荐
             if item.get("needs_refinement") is True or str(item.get("task")) == "eal-auto-draft":
                 continue
-            trigs = [_mem.normalize_trigger(t) for t in _mem.parse_triggers(item.get("trigger"))]
+            raw_trigs = _mem.parse_triggers(item.get("trigger"))
+            trigs = [_mem.normalize_trigger(t) for t in raw_trigs]
             qn = _mem.normalize_trigger(args.query)
             # GAP-04：精确命中权重不变；词元交集非空计次级命中 0.5（与 search 口径一致）
             hits = sum(1 for t in trigs if t and (t in qn or qn in t))
             if not hits:
+                # FIX-01（EAL v2 终验 2026-12-13）：对未去分隔符的原始 trigger 分词——
+                # normalize 后多词英文/连字符 trigger（"guard hook"→"guardhook"）
+                # 词元塌缩导致次级命中失效（中文 2-gram 不受影响）
                 q_tokens = set(_mem.tokenize_terms(args.query))
-                hits = sum(0.5 for t in trigs
-                           if t and q_tokens & set(_mem.tokenize_terms(t)))
+                hits = sum(0.5 for t in raw_trigs
+                           if t.strip() and q_tokens & set(_mem.tokenize_terms(t)))
             # R-11：.staging 待审记忆乘 0.6 权重（与 search 口径一致）
             stage_weight = 0.6 if is_stg else 1.0
             score = stage_weight * _mem.compute_memt_retention_energy(item, now) * (

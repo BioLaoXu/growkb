@@ -20,6 +20,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import tempfile
 import unittest
 import unittest.mock
@@ -72,15 +73,16 @@ def tearDownModule():
 
 
 def _write_mem(mid, scope, trigger, content, staging=False, created_at="2026-12-01",
-               expiration="2099-12-31", extra=""):
+               expiration="2099-12-31", extra="", created_epoch=1767200000.0):
     d = os.path.join(WS, ".kb", "memory", ".staging" if staging else "")
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, "%s.yaml" % mid), "w", encoding="utf-8") as fh:
         fh.write(
             "id: %s\ntype: gotcha\nscope: %s\ntask: t_prev\ntrigger: [%s]\ncontent: %s\n"
             "applied_tasks: [t_prev]\nmemory_strength: 1.0\nhalf_life_days: 90\n"
-            "created_epoch: 1767200000.0\nstatus: %s\ncreated_at: %s\nexpiration: %s\n%s" % (
-                mid, scope, trigger, content, "staging" if staging else "formal",
+            "created_epoch: %s\nstatus: %s\ncreated_at: %s\nexpiration: %s\n%s" % (
+                mid, scope, trigger, content, created_epoch,
+                "staging" if staging else "formal",
                 created_at, expiration, extra))
 
 
@@ -747,6 +749,37 @@ class EALG17PromotePublishChain(unittest.TestCase):
                      "---\n# body\n" % slug)
         rc, o, e = sh("ws_learn.py", "publish-skill", "--slug", slug)
         self.assertNotEqual(rc, 0, o + e)
+
+
+class EALG18MultiWordTriggerRecall(unittest.TestCase):
+    """G18（FIX-01 回归）：多词英文/连字符 trigger 的次级词元命中——
+    normalize 塌缩（"guard hook"→"guardhook"）曾致部分词/乱序 query 漏检。
+    注意须用 list 形式 trigger（标量会被 parse_triggers 按空白二次切分）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        # 新鲜 created_epoch：旧记忆 retention energy 过低会被 score>0.20 出闸
+        # 阈值过滤（属阈值语义，非 FIX-01 分词逻辑范畴）
+        _write_mem("mem-g18", "global", "guard hook, promoter-heatmap",
+                   "multiword trigger recall fixture for g18 alpha-beta",
+                   created_epoch=time.time(), created_at=time.strftime("%Y-%m-%d"))
+
+    def _search(self, query):
+        rc, o, e = sh("ws_memory.py", "search", "--ws-root", WS, "--query", query)
+        self.assertEqual(rc, 0, e)
+        return rc, o
+
+    def test_a_partial_word_query_hits(self):
+        _rc, o = self._search("hook check")
+        self.assertIn("mem-g18", o, o[:300])
+
+    def test_b_hyphen_reorder_query_hits(self):
+        _rc, o = self._search("heatmap promoter")
+        self.assertIn("mem-g18", o, o[:300])
+
+    def test_c_unrelated_query_no_hit(self):
+        _rc, o = self._search("quantum chromodynamics lattice gauge")
+        self.assertNotIn("mem-g18", o, o[:300])
 
 
 if __name__ == "__main__":

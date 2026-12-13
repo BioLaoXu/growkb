@@ -587,7 +587,9 @@ def seal_task(task_dir, grade=None, no_memory=False, force_reason=None):
                     _halt_blob = ''
                     _hf = os.path.join(_st, '.executor_halted.json')
                     if os.path.isfile(_hf):
-                        _halt_blob = open(_hf, encoding='utf-8', errors='ignore').read().lower()
+                        # OPT-01（EAL v2 终验）：with 化消除 ResourceWarning
+                        with open(_hf, encoding='utf-8', errors='ignore') as _hfh:
+                            _halt_blob = _hfh.read().lower()
                     _le = os.path.join(_st, 'loop_events.jsonl')
                     if os.path.isfile(_le):
                         try:
@@ -610,7 +612,9 @@ def seal_task(task_dir, grade=None, no_memory=False, force_reason=None):
     try:
         _rp = os.path.join(task_dir, '.ws_state', '.eal_extract.json')
         if os.path.isfile(_rp):
-            eal_receipt = json.load(open(_rp, encoding='utf-8'))
+            # OPT-01（EAL v2 终验）：with 化消除 ResourceWarning
+            with open(_rp, encoding='utf-8') as _rpf:
+                eal_receipt = json.load(_rpf)
     except Exception:
         eal_receipt = None
     # 记忆提炼检查：本任务是否已有溯源经验（os.walk 全域含 .staging/.superseded，
