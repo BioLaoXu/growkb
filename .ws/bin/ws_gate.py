@@ -10,13 +10,14 @@
       主控把只读冷审 bio-reviewer 的 JSON 裁决原子落盘为
       .ws_state/REVIEW_VERDICT.json（自动绑定实时 scripts_sha256）。
   主命令 --task-dir <dir> [--profile bioinfo|engineering] [--legacy] [--skip-review]
-      八项确定性检查 → .ws_state/.gate_receipt.json（兼容读旧任务根）。
+      九项确定性检查 → .ws_state/.gate_receipt.json（兼容读旧任务根）。
   preapprove add|list|remove — EAL 选项 B 分级预授权台账维护（用户终端执行，
       Agent 禁改 .ws/preapprove.yaml；契约 preapprove_ref 命中台账 → check_contract
       免逐卡 approve，走 .contract_preapproved.json 独立回执，不伪造 approve 凭据）。
 
 检查项：meta / contract(approve 凭据哈希) / script_lint / naming_lint /
-report(表格对齐) / acceptance(图任务视检结论) / evidence(证据键硬校验) / review。
+report(双视图+表格对齐) / images_sanity(PIL 图完整性) / acceptance(图任务视检结论) /
+evidence(证据键硬校验) / review。
 退出码：0 = ok；1 = 未过（failed_reasons 列明）。fail-soft：单项检查自身异常按未过计。
 """
 import argparse
@@ -403,15 +404,96 @@ def check_report(task_dir, profile):
     if profile != "bioinfo":
         return True, "engineering profile 跳过 report_check"
     rp = os.path.join(task_dir, "report.md")
-    hp = os.path.join(task_dir, "results", "report.html")
     if not os.path.isfile(rp):
         return False, "report.md 不存在"
-    if not os.path.isfile(hp) or os.path.getsize(hp) == 0:
-        return False, "results/report.html 不存在或空（ws_report.sh 渲染）"
+    # FIX-P0-02：双视图——①有 report_spec.yaml（声明式交付）时 delivery/report.html
+    # 为强制唯一校验目标；②否则 delivery/ 优先、results/ 回退。
+    # 两种分支都绝不向 results/ 回写镜像（守护 results/ SHA 不变断言，SYS-G9）。
+    spec_p = os.path.join(task_dir, "report_spec.yaml")
+    dp = os.path.join(task_dir, "delivery", "report.html")
+    if os.path.isfile(spec_p):
+        if not os.path.isfile(dp) or os.path.getsize(dp) == 0:
+            return False, ("report_spec.yaml 存在但 delivery/report.html 缺失或空"
+                           "（ws_delivery_build.py 渲染声明式交付）")
+        html_p = dp
+    elif os.path.isfile(dp) and os.path.getsize(dp) > 0:
+        html_p = dp
+    else:
+        hp = os.path.join(task_dir, "results", "report.html")
+        if not os.path.isfile(hp) or os.path.getsize(hp) == 0:
+            return False, "delivery/report.html 与 results/report.html 均缺失或空"
+        html_p = hp
     mis = _check_md_tables(rp)
     if mis:
         return False, "report.md %s（见 WARN 必须回改，不带病交付）" % mis
-    return True, "report ok"
+    return True, "report ok（视图：%s）" % os.path.relpath(html_p, task_dir)
+
+
+def _check_images_sanity(task_dir):
+    """FIX-P1-05：交付图完整性硬校验（results/ 与 delivery/ 下全部 PNG/JPG）。
+    有 Pillow：verify() 完整性 + 尺寸 >= 10 + convert("RGB").getextrema()
+    非纯单色空白图；无 Pillow 环境 fail-open：仅校验魔数头（PNG/JPEG）
+    与最小字节门槛。返回 (ok, msg)。"""
+    try:
+        from PIL import Image  # noqa: F401
+        have_pil = True
+    except Exception:
+        have_pil = False
+    problems, seen = [], 0
+    for sub in ("results", "delivery"):
+        base = os.path.join(task_dir, sub)
+        if not os.path.isdir(base):
+            continue
+        for dirpath, dirs, files in os.walk(base):
+            dirs[:] = [d for d in dirs if d != "logs"]
+            for f in sorted(files):
+                ext = os.path.splitext(f)[1].lower()
+                if ext not in (".png", ".jpg", ".jpeg"):
+                    continue
+                fp = os.path.join(dirpath, f)
+                rel = os.path.relpath(fp, task_dir)
+                seen += 1
+                try:
+                    size = os.path.getsize(fp)
+                except OSError as e:
+                    problems.append("%s: 不可读（%s）" % (rel, e))
+                    continue
+                if size == 0:
+                    problems.append("%s: 空文件（0 字节）" % rel)
+                    continue
+                if have_pil:
+                    try:
+                        with Image.open(fp) as im:
+                            im.verify()
+                        # verify() 后文件指针失效，重开取像素与尺寸
+                        with Image.open(fp) as im:
+                            w, h = im.size
+                            if w < 10 or h < 10:
+                                problems.append("%s: 尺寸 %dx%d 低于最小 10x10" % (rel, w, h))
+                                continue
+                            extrema = im.convert("RGB").getextrema()
+                            if all(lo == hi for lo, hi in extrema):
+                                problems.append("%s: 纯单色空白图（%dx%d）" % (rel, w, h))
+                    except Exception as e:
+                        problems.append("%s: 图像损坏或不可解码（%s）" % (rel, e))
+                else:
+                    try:
+                        with open(fp, "rb") as fh:
+                            head = fh.read(8)
+                    except OSError as e:
+                        problems.append("%s: 不可读（%s）" % (rel, e))
+                        continue
+                    magic_ok = head.startswith(b"\x89PNG") or head.startswith(b"\xff\xd8\xff")
+                    if not magic_ok:
+                        problems.append("%s: 魔数头异常（疑似损坏或伪装扩展名）" % rel)
+                    elif size < 200:
+                        problems.append("%s: 仅 %d 字节，低于可信图最小门槛" % (rel, size))
+    if not seen:
+        return True, "无 PNG/JPG 交付图（跳过）"
+    if problems:
+        tail = "（共 %d 处）" % len(problems) if len(problems) > 1 else ""
+        return False, "; ".join(problems[:4]) + tail
+    return True, "images ok（%d 张，%s）" % (seen, "PIL" if have_pil else "magic-only fail-open")
 
 
 def check_acceptance(task_dir):
@@ -547,8 +629,14 @@ def check_review(task_dir, profile, mode):
             isinstance(v, str) and v.strip() for v in crit.values()):
         return False, "scientific_critique 缺失或全空（魔鬼代言人质疑为模式A必答项）"
     bc = raw.get("block_category")
+    # FIX-P0-01：EAL 归因必填且必须落在 7 值枚举内（与 ws_flow advance / schemas 同源）
+    BLOCK_CATEGORIES = ("none", "recipe_premise_mismatch", "method_failed",
+                        "coding_bug", "visual_issue", "env_oom", "other")
     if not isinstance(bc, str) or not bc.strip():
-        return False, "block_category 缺失（EAL 归因必填：none|recipe_premise_mismatch|method_failed|coding_bug|visual_issue|env_oom|other）"
+        return False, "block_category 缺失（EAL 归因必填：%s）" % "|".join(BLOCK_CATEGORIES)
+    if bc.strip().lower() not in BLOCK_CATEGORIES:
+        return False, ("block_category 非法值 %r（7 值枚举：%s）"
+                       % (bc, "|".join(BLOCK_CATEGORIES)))
     if verdict.get("verdict") == "pass" and str(bc).strip().lower() != "none":
         return False, ("pass 裁决的 block_category 必须为 none（与 stage_report.md 枚举一致；"
                        "当前为 %s——打回归因请提交 block 裁决）" % bc)
@@ -566,9 +654,20 @@ def check_review(task_dir, profile, mode):
         return False, ("results/ 有 %d 张交付图但 visual_assets_checked 为空——"
                        "全量图审漏图裁决不予通过" % len(imgs))
     norm_checked = [str(p).replace("\\", "/").lstrip("./") for p in checked]
-    missing = [rel for rel in imgs
-               if not any(c.endswith(rel) or c.endswith("/" + rel) or os.path.basename(c) == os.path.basename(rel)
-                          for c in norm_checked)]
+    # FIX-P0-01：杜绝多物种同名图绕过——basename 短匹配仅当
+    # ①该条 checked 不含 "/"（纯裸文件名）且 ②该 basename 在全 imgs 中唯一时放行；
+    # 其余一律按 POSIX 相对路径精确比对（含 endsWith 兼容前缀目录写法）
+    from collections import Counter as _Counter
+    _bn_count = _Counter(os.path.basename(rel) for rel in imgs)
+    def _covered(rel):
+        base = os.path.basename(rel)
+        for c in norm_checked:
+            if c == rel or c.endswith("/" + rel):
+                return True
+            if "/" not in c and c == base and _bn_count.get(base, 0) == 1:
+                return True
+        return False
+    missing = [rel for rel in imgs if not _covered(rel)]
     if missing:
         return False, ("visual_assets_checked 未覆盖 %d 张交付图（示例：%s）——"
                        "全量图审漏图裁决不予通过" % (len(missing), "; ".join(missing[:3])))
@@ -924,6 +1023,8 @@ def run_gate(args):
         ("script_lint", check_script_lint(task_dir)),
         ("naming_lint", check_naming_lint(task_dir, profile)),
         ("report_check", check_report(task_dir, profile)),
+        ("images_sanity_check", _check_images_sanity(task_dir) if profile == "bioinfo"
+         else (True, "engineering profile 跳过 images_sanity")),
         ("acceptance_check", check_acceptance(task_dir)),
         ("evidence_check", (True, "legacy 模式跳过 evidence_check") if args.legacy
          else check_evidence(task_dir, profile)),
