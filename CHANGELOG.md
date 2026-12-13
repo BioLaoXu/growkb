@@ -64,3 +64,6 @@
 ## 2026-12-11 — feat(kb): EAL knowledge assets — staging memories, recipes dir, skill index relative paths, mouse-peak-anno-promoter plan-lock rewording
 - 变更文件：5
 
+## 2026-12-13 — chore(kb): sync 2026-12-13
+- 变更文件：6
+

@@ -1,0 +1,18 @@
+schema_version: 1
+recipe_id: global-fx-gate
+slug: fx-gate
+product: global
+keywords:
+- fx
+- gate
+- global
+task_pattern: 回归夹具
+origin_level: L1
+source_task_ref: redacted_202612
+pipeline_skeleton: []
+key_parameters: {}
+expected_artifact_types:
+- table (.tsv)
+adaptation_hints: []
+sanitized: true
+created_at: '2026-12-13'
