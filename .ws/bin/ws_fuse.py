@@ -147,8 +147,13 @@ def read_state(sid):
         return st
 
 
-def infer_task_dir(*texts):
-    """从工具输入文本推断任务目录（含 .meta.yaml 祖先，最多上溯 8 层）。"""
+def infer_task_dir_ex(*texts):
+    """从工具输入文本推断任务目录，返回 (task_dir, provenance)。
+    provenance: "path"=文本显式路径命中（含 .meta.yaml 祖先上溯，最多 8 层）；
+    "fallback"=R-17 兜底扫描（无路径命中时取最新 wip 任务）；""=两者皆无。
+    R-17 事故单（2026-12-13 实录）：fallback 命中曾与显式路径同权——任何无路径
+    命令（含 `echo hello`）都路由到最新 wip 任务，残留任务锁即全拦会话。
+    拆分 provenance 供调用方降级处置（fallback 任务不写任务级硬锁）。"""
     cand = []
     for t in texts:
         if not t:
@@ -172,12 +177,53 @@ def infer_task_dir(*texts):
             cur = cur if os.path.isdir(cur) else os.path.dirname(cur)
             for _ in range(8):
                 if os.path.isfile(os.path.join(cur, ".meta.yaml")):
-                    return cur
+                    return cur, "path"
                 parent = os.path.dirname(cur)
                 if parent == cur:
                     break
                 cur = parent
-    return ""
+    # R-17（EAL-FIX-12）：无路径命中时兜底扫描——取 CODEBUDDY_PROJECT_DIR/ws_root 下
+    # 最新 wip 的 .meta.yaml 任务目录（优先含 contract.yaml），无路径 Bash 熔断可落证据
+    fb = _fallback_scan_task_dir(ws_root)
+    return fb, ("fallback" if fb else "")
+
+
+def infer_task_dir(*texts):
+    """兼容薄包装：只取任务目录（provenance 见 infer_task_dir_ex）。"""
+    return infer_task_dir_ex(*texts)[0]
+
+
+def _fallback_scan_task_dir(ws_root):
+    """R-17：兜底扫描工作区最新 wip 任务目录；score=mtime，contract.yaml 加权优先。"""
+    best_dir, best_score = "", 0.0
+    roots = []
+    env_root = os.environ.get("CODEBUDDY_PROJECT_DIR")
+    if env_root and os.path.isdir(env_root):
+        roots.append(env_root)
+    if os.path.isdir(ws_root):
+        roots.append(ws_root)
+    skip_dirs = {".git", ".kb", ".ws", ".codebuddy", "node_modules", ".snakemake", ".trash"}
+    for base in roots:
+        for dirpath, dirnames, files in os.walk(base):
+            dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+            if ".meta.yaml" not in files:
+                continue
+            mp = os.path.join(dirpath, ".meta.yaml")
+            try:
+                blob = open(mp, encoding="utf-8", errors="ignore").read()
+            except Exception:
+                continue
+            if not re.search(r"^status:\s*wip\b", blob, re.M):
+                continue
+            try:
+                score = os.path.getmtime(mp)
+            except OSError:
+                continue
+            if "contract.yaml" in files:
+                score += 1e6
+            if score > best_score:
+                best_dir, best_score = dirpath, score
+    return best_dir
 
 
 def _task_lock_path(task_dir):
@@ -199,29 +245,35 @@ def write_task_lock(task_dir, sid, reason, reason_type):
 
 
 def append_event_idempotent(task_dir, event, detail):
-    """loop_events.jsonl 幂等追加：末条事件同 event+reason_type+reason 时跳过（根治刷屏）。"""
+    """loop_events.jsonl 幂等追加：末条事件同 event+reason_type+reason 时跳过（根治刷屏）；
+    R-17：读判与追加全程 fcntl.flock 串行化，并发 PostToolUse 不丢事件不交错。"""
     if not task_dir:
         return
     try:
         st = os.path.join(task_dir, ".ws_state")
         os.makedirs(st, exist_ok=True)
         path = os.path.join(st, "loop_events.jsonl")
-        if os.path.isfile(path):
-            with open(path, "r", encoding="utf-8") as fh:
-                lines = [ln for ln in fh.read().splitlines() if ln.strip()]
-            if lines:
-                try:
-                    last = json.loads(lines[-1])
-                    d = last.get("detail") or {}
-                    if (last.get("event") == event
-                            and d.get("reason_type") == detail.get("reason_type")
-                            and d.get("reason") == detail.get("reason")):
-                        return
-                except Exception:
-                    pass
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"ts": _now(), "event": event, "detail": detail},
-                                ensure_ascii=False) + "\n")
+        with open(path + ".lock", "w") as lf:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                if os.path.isfile(path):
+                    with open(path, "r", encoding="utf-8") as fh:
+                        lines = [ln for ln in fh.read().splitlines() if ln.strip()]
+                    if lines:
+                        try:
+                            last = json.loads(lines[-1])
+                            d = last.get("detail") or {}
+                            if (last.get("event") == event
+                                    and d.get("reason_type") == detail.get("reason_type")
+                                    and d.get("reason") == detail.get("reason")):
+                                return
+                        except Exception:
+                            pass
+                with open(path, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"ts": _now(), "event": event, "detail": detail},
+                                        ensure_ascii=False) + "\n")
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
     except Exception:
         pass
 
@@ -252,6 +304,20 @@ def hard_halt(sid, task_dir, reason, reason_type):
                              "reason_type": reason_type})
 
 
+def hard_halt_smart(sid, task_dir, task_src, reason, reason_type):
+    """R-17 provenance 处置：显式路径（task_src="path"）照旧任务级四落盘；
+    fallback 推断的任务只落会话级锁 + loop_events 证据，不写任务级硬锁——
+    根治「无路径命令被残留任务锁全拦会话」的自锁闭环。强度不减：会话级
+    ws_executor_halted_<sid>.json 与 fuse hard_halted 状态照常生效。"""
+    lock_dir = task_dir if task_src == "path" else ""
+    hard_halt(sid, lock_dir, reason, reason_type)
+    if task_dir and not lock_dir:
+        append_event_idempotent(
+            task_dir, "level2_halt",
+            {"session": sid, "reason": reason, "reason_type": reason_type,
+             "task_provenance": "fallback"})
+
+
 def turn_bump(sid):
     """Track 1：单轮步数 +1（PreToolUse 写类调用）。返回 (action, hint)。
     action: "allow" | "warn" | "pause"；永不写硬锁。"""
@@ -275,9 +341,9 @@ def turn_bump(sid):
         return "allow", hint
 
 
-def block_bump(sid, task_dir):
+def block_bump(sid, task_dir, task_src=""):
     """Track 2（PreToolUse 连撞）：consec_blocks+1；>=3 升 Level 2（pretool_wall）。
-    返回 "allow" | "halt"。
+    返回 "allow" | "halt"。task_src 透传 hard_halt_smart（fallback 任务不写任务级锁）。
     注意：hard_halt 内部会再次打开 fuse 锁，必须在 with 块释放之后执行，
     否则同进程嵌套 flock 死锁（v3 修复：G-03c 连续第 3 次 block 挂死根因）。"""
     need_halt = False
@@ -285,9 +351,9 @@ def block_bump(sid, task_dir):
         st["consec_blocks"] = int(st.get("consec_blocks", 0)) + 1
         need_halt = int(st["consec_blocks"]) >= MAX_CONSEC_BLOCKS
     if need_halt:
-        hard_halt(sid, task_dir,
-                  "pretool_consecutive_blocks>=%d" % MAX_CONSEC_BLOCKS,
-                  "pretool_wall")
+        hard_halt_smart(sid, task_dir, task_src,
+                        "pretool_consecutive_blocks>=%d" % MAX_CONSEC_BLOCKS,
+                        "pretool_wall")
         return "halt"
     return "allow"
 

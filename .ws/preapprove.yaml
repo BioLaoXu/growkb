@@ -6,4 +6,12 @@
 #   expires_at(YYYY-MM-DD，缺省=created_at+default_expiry_days) / created_at / note
 # 预授权不豁免 global-safety 高危命令红线（rm -rf/chmod/覆盖数据/重活/批量替换仍逐条确认）。
 default_expiry_days: 90
-entries: []
+entries:
+- id: routine_l1_eng
+  profile: engineering
+  mode: any
+  slug_pattern: ''
+  max_uses: 0
+  note: 例行 L1 工程卡免逐卡 approve
+  created_at: '2026-12-13'
+  expires_at: '2027-03-13'

@@ -48,8 +48,12 @@ DEFAULTS = {
     "board": {"host": "127.0.0.1", "port": 8792, "cmd_timeout_sec": 600},
     "tools": {"python": "python3", "rscript": "Rscript", "archive_format": "tar.gz"},
     "kb": {"dir": ".kb", "git_remote": "",
-           # EAL Step1：scope 归一化别名（add/search/list 自动映射，消除 cuttag/cut_tag 等碎片）
-           "scope_aliases": {"cuttag": "cut_tag", "cut-tag": "cut_tag",
+           # EAL Step1：scope 归一化别名（add/search/list 自动映射，消除碎片）
+           # R-10：别名与实盘 .meta.yaml 既有规范码对齐（chip/atac/rnaseq/scatac/cut_tag）
+           "scope_aliases": {"cuttag": "cut_tag", "cut-tag": "cut_tag", "cut&tag": "cut_tag",
+                             "atac-seq": "atac", "atacseq": "atac",
+                             "chip-seq": "chip", "chipseq": "chip", "chip_seq": "chip",
+                             "rna-seq": "rnaseq", "sc-atac": "scatac",
                              "workspace-harness": "harness", "data-report": "report"}},
     "backup": {"dir": ".ws/backup", "keep": 10},
     "host": {
@@ -72,6 +76,7 @@ DEFAULTS = {
         "turn_warn_tool_calls": 30,
         "session_warn_tool_calls": 200,
         "executor_max_tool_calls": 120,
+        "executor_warn_tool_calls": 40,
         "pretool_max_consecutive_blocks": 3,
         "contract_summary_max_lines": 30,
         "model_check_stale_days": 7,

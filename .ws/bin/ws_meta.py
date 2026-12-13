@@ -531,26 +531,61 @@ def seal_task(task_dir, grade=None, no_memory=False, force_reason=None):
     locked = lock_artifacts_readonly(task_dir)
     prompt = load_stage_prompt(ROOT, 'done')
     # ---- EAL Step3：先抽离 Recipe / 记账 pass，再做 memory_check（严格 fail-open，永不阻塞 seal）----
+    # R-01（EAL v2）：解释器 shutil.which 回落 sys.executable——本机 tools.python 指向失效路径时
+    # 旧实现抛 FileNotFoundError 被 fail-open 吞掉，导致 EAL 全链静默失活（.eal_extract.json 零生成）。
+    # eal_status ∈ extracted|reused|skipped|failed 消除 skipped 不落回执时的观测盲区。
+    # R-06（EAL v2）：归因隔离——物理熔断（fast_fail/OOM/env_fatal）只进 non_recipe_incidents
+    # （env_oom/unknown，不扣配方分）；配方负反馈扣分严格交由 bio-reviewer block_category。
     eal_receipt = None
+    eal_status, eal_reason, eal_error = 'skipped', '', ''
     try:
         import subprocess as _sp
+        import shutil as _shutil
         _learn = os.path.join(ROOT, '.ws', 'bin', 'ws_learn.py')
         if os.path.isfile(_learn):
-            _py = _cfg_get('tools.python', 'python3') or 'python3'
+            _py = _shutil.which(str(_cfg_get('tools.python', 'python3') or 'python3')) or sys.executable
             _tmo = int(_cfg_get('harness.gate_sub_timeout_sec', 120) or 120)
-            _sp.run([_py, _learn, 'extract', '--task-dir', task_dir],
-                    capture_output=True, text=True, timeout=_tmo)
+            _p1 = _sp.run([_py, _learn, 'extract', '--task-dir', task_dir],
+                          capture_output=True, text=True, timeout=_tmo)
+            try:
+                _x = json.loads(_p1.stdout or '{}')
+            except Exception:
+                _x = {}
+            if _p1.returncode != 0:
+                eal_status, eal_reason = 'failed', (_p1.stderr or '')[-200:]
+            elif _x.get('reused'):
+                eal_status, eal_reason = 'reused', str(_x.get('recipe') or '')
+            elif _x.get('ok') and not _x.get('skipped'):
+                eal_status = 'extracted'
+            else:
+                eal_status, eal_reason = 'skipped', str(_x.get('reason') or 'no-output')
             _sp.run([_py, _learn, 'record-usage', '--task-dir', task_dir,
                      '--outcome', 'pass'], capture_output=True, text=True, timeout=_tmo)
-            # EAL Step5.6：loop_trip 记账（守卫侧由 bio-agents-p0 v2 落 loop_events，
-            # 此处在 seal 时点补记；(task_id, outcome) 去重防重复；熔断语义归因 method_failed）
+            # EAL Step5.6：loop_trip 记账（守卫侧 loop_guard v3 落 loop_events，seal 时点补记；
+            # (task_id, outcome) 去重防重复；R-06 归因：fast_fail/OOM/env_fatal → env_oom，其余 → unknown）
             _st = os.path.join(task_dir, '.ws_state')
             if os.path.isfile(os.path.join(_st, 'loop_events.jsonl')) or \
                     os.path.isfile(os.path.join(_st, '.executor_halted.json')):
+                _halt_blob = ''
+                _hf = os.path.join(_st, '.executor_halted.json')
+                if os.path.isfile(_hf):
+                    _halt_blob = open(_hf, encoding='utf-8', errors='ignore').read().lower()
+                _le = os.path.join(_st, 'loop_events.jsonl')
+                if os.path.isfile(_le):
+                    try:
+                        with open(_le, encoding='utf-8', errors='ignore') as _fh:
+                            _halt_blob += _fh.read()[-4000:].lower()
+                    except Exception:
+                        pass
+                if 'oom' in _halt_blob or 'fast_fail' in _halt_blob or 'env_fatal' in _halt_blob:
+                    _lc = 'env_oom'
+                else:
+                    _lc = 'unknown'
                 _sp.run([_py, _learn, 'record-usage', '--task-dir', task_dir,
-                         '--outcome', 'loop_trip', '--reason-code', 'method_failed'],
+                         '--outcome', 'loop_trip', '--reason-code', _lc],
                         capture_output=True, text=True, timeout=_tmo)
     except Exception as _e:
+        eal_status, eal_error = 'failed', str(_e)[:200]
         sys.stderr.write('[ws_meta] EAL extract/record-usage fail-open: %s\n' % _e)
     try:
         _rp = os.path.join(task_dir, '.ws_state', '.eal_extract.json')
@@ -571,6 +606,8 @@ def seal_task(task_dir, grade=None, no_memory=False, force_reason=None):
         mem_dir = os.path.join(ROOT, '.kb', 'memory')
         if os.path.isdir(mem_dir):
             for _root_d, _dirs, _files in os.walk(mem_dir):
+                # R-14（EAL-FIX-09）：.superseded/ 是删除归档，不得计入溯源判定
+                _dirs[:] = [d for d in _dirs if d != '.superseded']
                 for _fn in _files:
                     if _fn.endswith('.yaml'):
                         mem_yaml_paths.append(os.path.join(_root_d, _fn))
@@ -605,8 +642,13 @@ def seal_task(task_dir, grade=None, no_memory=False, force_reason=None):
             resistance = True
     r2 = {'ok': True, 'rev': r['rev'], 'locked_files': len(locked),
           'kb_snapshot': kb_snapshot(), 'stage_hint': prompt,
+          'eal_status': eal_status,
           'memory_check': {'source_task': tid, 'extracted': extracted,
                            'eal_recipe': eal_recipe, 'resistance': resistance}}
+    if eal_reason:
+        r2['eal_reason'] = eal_reason
+    if eal_error:
+        r2['eal_error'] = eal_error
     if sess_stamp:
         r2['sessions'] = sess_stamp
     if not extracted and not no_memory:

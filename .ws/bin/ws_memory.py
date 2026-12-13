@@ -24,6 +24,7 @@ import math
 import os
 import re
 import shutil
+import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Set, Tuple
@@ -34,18 +35,41 @@ from ws_meta import dump_simple_yaml, load_simple_yaml
 MAX_ACTIVE_SLOTS_PER_SCOPE = 32
 DEFAULT_HALF_LIFE_DAYS = 90.0
 
-# 结构性泄漏模式（与组织无关，固定保留）
+# 结构性泄漏模式（与组织无关，固定保留；R-13：日期正则收紧捕获 20261211_foo 类任务名、
+# 路径正则补 /volume1/ 原始数据目录；WS_ROOT/HOME 动态模式由 structural_leak_patterns() 运行时补齐）
 STRUCTURAL_LEAK_PATTERNS = [
-    (r"\b202\d[-_]?\d{2}[-_]?\d{2}\b", "Specific calendar date"),
-    (r"/(?:projects|home|data|mnt|working_dir)/[A-Za-z0-9_./-]+", "Hardcoded filesystem path"),
+    (r"(?<![0-9])202\d[-_]?\d{2}[-_]?\d{2}(?![0-9])", "Specific calendar date"),
+    (r"/(?:projects|home|data|mnt|working_dir|volume1)/[A-Za-z0-9_./-]+", "Hardcoded filesystem path"),
     (r"\b(?:sample|Sample|SAMPLE)[-_]?\d+\b", "Task-specific sample identifier"),
 ]
 
-# scope 归一化内建兜底（ws_config kb.scope_aliases 可覆盖/扩展）
+# scope 归一化内建兜底（ws_config kb.scope_aliases 可覆盖/扩展；R-10：与实盘既有规范码对齐）
 DEFAULT_SCOPE_ALIASES = {
-    "cuttag": "cut_tag", "cut-tag": "cut_tag",
+    "cuttag": "cut_tag", "cut-tag": "cut_tag", "cut&tag": "cut_tag",
+    "atac-seq": "atac", "atacseq": "atac",
+    "chip-seq": "chip", "chipseq": "chip", "chip_seq": "chip",
+    "rna-seq": "rnaseq", "sc-atac": "scatac",
     "workspace-harness": "harness", "data-report": "report",
 }
+
+
+def structural_leak_patterns() -> List[Tuple[str, str]]:
+    """R-13：固定结构性模式 + 动态 WS_ROOT/HOME 路径模式（环境可移植）。"""
+    pats: List[Tuple[str, str]] = list(STRUCTURAL_LEAK_PATTERNS)
+    roots: List[str] = []
+    try:
+        import ws_config as _c
+        roots.append(str(_c.WS_ROOT))
+    except Exception:
+        pass
+    roots.append(os.path.expanduser("~"))
+    seen: Set[str] = set()
+    for r in roots:
+        r = os.path.normpath(r)
+        if r and r != "/" and r not in seen:
+            seen.add(r)
+            pats.append((re.escape(r) + r"/[A-Za-z0-9_./-]+", "Hardcoded filesystem path"))
+    return pats
 
 
 def _config_leak_patterns() -> List[Tuple[str, str]]:
@@ -73,7 +97,7 @@ def _config_leak_patterns() -> List[Tuple[str, str]]:
 
 def leak_patterns() -> List[Tuple[str, str]]:
     """组织级 + 结构性泄漏模式合并列表（add 校验与 extract 脱敏共用同一套）。"""
-    return _config_leak_patterns() + STRUCTURAL_LEAK_PATTERNS
+    return _config_leak_patterns() + structural_leak_patterns()
 
 
 def sanitize_text(text: str) -> Tuple[str, List[str]]:
@@ -125,6 +149,26 @@ def scope_match(item_scope: str, query_scope: str) -> bool:
 
 def normalize_trigger(t: str) -> str:
     return re.sub(r"[-_\s]+", "", t.lower().strip())
+
+
+def parse_triggers(v: Any) -> List[str]:
+    """R-10：触发词公共解析——列表原样过滤空项；标量按逗号/分号/空白切分；
+    统一跳过空查询，消除「标量 trigger 被逐字符迭代」的隐性缺陷。"""
+    if v is None:
+        return []
+    if isinstance(v, (list, tuple)):
+        return [str(x).strip() for x in v if str(x).strip()]
+    return [t for t in re.split(r"[,;;\s]+", str(v)) if t.strip()]
+
+
+def tokenize_terms(text: str) -> List[str]:
+    """R-10：词面分词公共实现（英文 2+ 字符 token + 中文 2-gram），
+    供 advise / env_skill_router 共用（原 router 私有实现收编至此单一事实源）。"""
+    norm = re.sub(r"[-_/]", " ", str(text).lower())
+    en_tokens = re.findall(r"[a-z0-9]{2,}", norm)
+    zh_bigrams = [norm[i:i + 2] for i in range(len(norm) - 1)
+                  if "\u4e00" <= norm[i] <= "\u9fff" and "\u4e00" <= norm[i + 1] <= "\u9fff"]
+    return list(set(en_tokens + zh_bigrams))
 
 
 def char_ngrams(text: str, n: int = 2) -> Set[str]:
@@ -223,15 +267,18 @@ def apply_memt_eraser_and_capacity_cap(
 
 
 def load_all_memories(mem_dir: Path, include_staging: bool = True) -> List[Tuple[Path, Dict[str, Any], bool]]:
+    """R-15：纯只读加载——目录不存在直接返回空列表，绝不创建目录（EAL-G9）。"""
     out: List[Tuple[Path, Dict[str, Any], bool]] = []
-    mem_dir.mkdir(parents=True, exist_ok=True)
+    mem_dir = Path(mem_dir)
+    if not mem_dir.is_dir():
+        return out
     for f in sorted(mem_dir.glob("*.yaml")):
         if f.name.startswith("_"):
             continue
         out.append((f, load_simple_yaml(f.read_text(encoding="utf-8")), False))
     if include_staging:
         stg = mem_dir / ".staging"
-        if stg.exists():
+        if stg.is_dir():
             for f in sorted(stg.glob("*.yaml")):
                 out.append((f, load_simple_yaml(f.read_text(encoding="utf-8")), True))
     return out
@@ -292,6 +339,63 @@ def lookup_hits(ws_root: Path, kind: str, item_id: str) -> Dict[str, Any]:
     return rec if isinstance(rec, dict) else {}
 
 
+def record_usage_stats_batch(ws_root: Path, kind: str, item_ids: List[Any],
+                             apply_task: str = None) -> bool:
+    """R-10/R-15：单次加锁批量命中记账——advise/search Top-N 截断后一次性写账本，
+    替代逐条 N 次锁+写；只读文件系统等异常 fail-open 返回 False。"""
+    try:
+        ids = [str(i) for i in (item_ids or []) if str(i)]
+        if not ids:
+            return True
+        ledger_p = usage_ledger_path(ws_root)
+        os.makedirs(str(ledger_p.parent), exist_ok=True)
+        lock_p = str(ledger_p) + ".lock"
+        with open(lock_p, "w") as lf:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                data = load_usage_ledger(ws_root)
+                for iid in ids:
+                    rec = data.setdefault(kind, {}).setdefault(iid, {})
+                    rec["hits"] = int(rec.get("hits", 0)) + 1
+                    rec["last_hit"] = time.strftime("%Y-%m-%d", time.gmtime())
+                    if apply_task:
+                        tasks = list(rec.get("applied_tasks") or [])
+                        if apply_task not in tasks:
+                            tasks.append(apply_task)
+                        rec["applied_tasks"] = tasks
+                data["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                tmp = str(ledger_p) + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump(data, fh, ensure_ascii=False, indent=2)
+                os.replace(tmp, ledger_p)
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+        return True
+    except Exception:
+        return False
+
+
+def effective_hits(item: Dict[str, Any], rec: Dict[str, Any]) -> int:
+    """R-15：统一命中口径——旧 YAML hits/retrieved_hits 与账本 hits 求和，
+    防 `hits: null` 遮蔽 `retrieved_hits` 的旧字段分裂。"""
+    try:
+        legacy = item.get("hits")
+        if legacy is None:
+            legacy = item.get("retrieved_hits")
+        return int(legacy or 0) + int(rec.get("hits") or 0)
+    except Exception:
+        return 0
+
+
+def union_applied_tasks(item: Dict[str, Any], rec: Dict[str, Any]) -> List[str]:
+    """R-15：applied_tasks 并集展示口径（YAML 记录 ∪ 账本记录）。"""
+    out = list(item.get("applied_tasks") or [])
+    for t in (rec.get("applied_tasks") or []):
+        if t not in out:
+            out.append(t)
+    return out
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="MEMEX v3.5 Memory Engine (with MemT-1.0 Eraser & Fixed Capacity Cap)")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -338,14 +442,26 @@ def main() -> None:
     p_list.add_argument("--ws-root", required=True)
     p_list.add_argument("--scope", default=None)
 
+    # R-15（EAL-FIX-10）：补 audit 子命令（session_context.py 等消费方已引用），
+    # 委托 ws_learn.py cmd_audit 同一实现，避免口径分裂
+    p_aud = sub.add_parser("audit", help="盘点 staging/草稿/陈旧/碎片 scope（委托 ws_learn.py audit）")
+    p_aud.add_argument("--ws-root", required=True)
+    p_aud.add_argument("--stale-days", type=int, default=180)
+
     args = parser.parse_args()
     ws_root = Path(args.ws_root).resolve()
     mem_dir = ws_root / ".kb" / "memory"
     staging_dir = mem_dir / ".staging"
     superseded_dir = mem_dir / ".superseded"
-    mem_dir.mkdir(parents=True, exist_ok=True)
-    staging_dir.mkdir(parents=True, exist_ok=True)
-    superseded_dir.mkdir(parents=True, exist_ok=True)
+    # R-15（EAL-G9）：仅写命令创建目录；search/list/audit 只读零 mkdir
+    if args.cmd in ("add", "update", "delete", "promote"):
+        mem_dir.mkdir(parents=True, exist_ok=True)
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        superseded_dir.mkdir(parents=True, exist_ok=True)
+    elif args.cmd == "audit":
+        import ws_learn as _learn
+        sys.exit(_learn.cmd_audit(argparse.Namespace(
+            ws_root=str(ws_root), stale_days=int(args.stale_days))))
 
     if args.cmd == "add":
         triggers = [t.strip() for t in args.triggers.split(",") if t.strip()]
@@ -463,6 +579,7 @@ def main() -> None:
             applied.append(args.task)
         item["applied_tasks"] = applied
         item["memory_strength"] = 1.0  # 刷新记忆强度
+        item["needs_refinement"] = False  # R-14：人工 refine 过的草稿不再是占位降噪对象
         item["created_epoch"] = round(time.time(), 2)
         item["superseded"] = bak_name
         item["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -497,6 +614,7 @@ def main() -> None:
             emit_error("memory.promote", f"Staged memory '{args.id}' not found in .staging/.", retriable=False)
         item = load_simple_yaml(stg_file.read_text(encoding="utf-8"))
         item["status"] = "formal"
+        item["needs_refinement"] = False  # R-14：promote 即人工拍板，退出占位草稿降噪
         item["promoted_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         dst = mem_dir / f"{args.id}.yaml"
         dst.write_text(dump_simple_yaml(item), encoding="utf-8")
@@ -520,7 +638,7 @@ def main() -> None:
             if args.scope and not scope_match(str(item.get("scope", "")), args.scope):
                 continue
 
-            triggers = [normalize_trigger(str(x)) for x in (item.get("trigger") or [])]
+            triggers = [normalize_trigger(t) for t in parse_triggers(item.get("trigger"))]
             trig_hits = sum(1 for t in triggers if t and (t in q_norm or q_norm in t))
             sim_2gram = jaccard_2gram(args.query, str(item.get("content", "")))
             energy = compute_memt_retention_energy(item, now_ts)
@@ -528,14 +646,11 @@ def main() -> None:
             stage_weight = 0.6 if is_stg else 1.0
             score = stage_weight * energy * (trig_hits * 2.5 + sim_2gram * 3.5)
             if score > 0.20:
-                # EAL Step1.2：search 纯只读——不再回写 yaml，统计进 .eal_usage.json（fail-open）
-                rec = lookup_hits(ws_root, "memories", str(item.get("id") or fpath.stem))
-                if record_usage_stats(ws_root, "memories",
-                                      str(item.get("id") or fpath.stem),
-                                      apply_task=args.apply_task):
-                    rec = lookup_hits(ws_root, "memories", str(item.get("id") or fpath.stem))
-                legacy_hits = item.get("hits", item.get("retrieved_hits", 0))
+                # EAL Step1.2：search 纯只读——统计延后到 Top-5 截断后批量写（R-15）
+                iid = str(item.get("id") or fpath.stem)
+                rec = lookup_hits(ws_root, "memories", iid)
                 results.append({
+                    "_id": iid,
                     "id": item.get("id"),
                     "score": round(score, 3),
                     "retention_energy": energy,
@@ -544,12 +659,22 @@ def main() -> None:
                     "type": item.get("type"),
                     "trigger": item.get("trigger"),
                     "content": item.get("content"),
-                    "hits": rec.get("hits", legacy_hits),
-                    "applied_tasks_count": len(item.get("applied_tasks") or []),
+                    "hits": effective_hits(item, rec),
+                    "_pre_hits": effective_hits(item, rec),
+                    "applied_tasks_count": len(union_applied_tasks(item, rec)),
                 })
 
         results.sort(key=lambda x: x["score"], reverse=True)
-        emit_success("memory.search", {"query": args.query, "hits": results[:5]})
+        top = results[:5]
+        # R-15：仅对实际返回的 Top-5 记账（单次批量写，截断外的命中不写）
+        if record_usage_stats_batch(ws_root, "memories", [r["_id"] for r in top],
+                                    apply_task=args.apply_task):
+            for r in top:
+                r["hits"] = r["_pre_hits"] + 1
+        for r in top:
+            r.pop("_id", None)
+            r.pop("_pre_hits", None)
+        emit_success("memory.search", {"query": args.query, "hits": top})
 
     elif args.cmd == "list":
         entries_out: List[Dict[str, Any]] = []
@@ -557,14 +682,13 @@ def main() -> None:
             if args.scope and not scope_match(str(item.get("scope", "")), args.scope):
                 continue
             rec = lookup_hits(ws_root, "memories", str(item.get("id") or fpath.stem))
-            legacy_hits = item.get("hits", item.get("retrieved_hits", 0))
             entries_out.append({
                 "id": item.get("id"),
                 "type": item.get("type"),
                 "scope": item.get("scope"),
-                "hits": rec.get("hits", legacy_hits),   # EAL Step1.2：账本优先，兼容旧 yaml 双轨字段
+                "hits": effective_hits(item, rec),   # R-15：账本+旧字段统一口径
                 "last_hit": rec.get("last_hit"),
-                "applied_tasks_count": len(item.get("applied_tasks") or []),
+                "applied_tasks_count": len(union_applied_tasks(item, rec)),
                 "last_verified": str(item.get("last_verified")) if item.get("last_verified") is not None else None,
                 "status": "staging" if is_stg else "formal",
                 "file": str(fpath.relative_to(ws_root)),

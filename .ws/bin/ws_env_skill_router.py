@@ -25,6 +25,13 @@ from typing import Any, Dict, List, Tuple
 from ws_contract import emit_error, emit_success
 from ws_meta import dump_simple_yaml, load_simple_yaml
 
+try:
+    # R-10（EAL-NEW-05）：产品线匹配接入 scope_match（别名归一化），
+    # 与 advise/audit 同一事实源；导入失败回落子串匹配（fail-open）
+    from ws_memory import scope_match as _router_scope_match
+except Exception:  # pragma: no cover
+    _router_scope_match = None
+
 
 def parse_skill_frontmatter(md_path: Path, ws_root: Path = None) -> Dict[str, Any]:
     text = md_path.read_text(encoding="utf-8")
@@ -83,7 +90,12 @@ def route_skills(index_items: List[Dict[str, Any]], product: str, request_text: 
         if item.get("verified") is False:
             continue
         prod_codes = [str(x).lower() for x in (item.get("product_codes") or [])]
-        product_match = (not prod_codes) or (product.lower() in prod_codes) or any(p in product.lower() for p in prod_codes)
+        # R-10：scope_match 别名归一化匹配（如 product=chip 命中 product_codes=chip-seq）
+        if _router_scope_match is not None:
+            product_match = (not prod_codes) or any(
+                _router_scope_match(c, product) for c in prod_codes)
+        else:
+            product_match = (not prod_codes) or (product.lower() in prod_codes) or any(p in product.lower() for p in prod_codes)
 
         tags = [str(x) for x in (item.get("tags") or [])]
         load_text = str(item.get("load_when", "")) + " " + " ".join(tags)

@@ -28,8 +28,8 @@
 | `ws_hooks_dispatch.py` | PreToolUse 守卫调度链 | （Hook 自动挂载，不手工调） |
 | `ws_meta_guard.py` | **v3.6 第三道守卫**：小写 .meta.yaml 补漏/契约自批/封印与建卡硬护栏 | （Hook 自动挂载） |
 | `ws_loop_guard.py` | **v3.6 PostToolUse 熔断**：连续失败≥3/同脚本改≥4 → 强停汇报 | （Hook 自动挂载） |
-| `ws_learn.py` | **EAL 编排核心**：extract（seal 钩子自动）/ advise（建卡自动注入 eal_advice.md）/ record-usage / promote-skill / publish-skill / audit；除 publish-skill 外全 fail-open | `audit` 盘点 staging 积压；`publish-skill --id <slug>`（人工拍板） |
-| `ws_memory.py` | MEMEX 记忆库（EAL L1）：search 纯只读、scope 别名归一、共享脱敏器 | `search --product ... --request ...`；`add`（stage_report SOP 手工入库） |
+| `ws_learn.py` | **EAL 编排核心**：extract（seal 钩子自动）/ advise（建卡自动注入 eal_advice.md）/ record-usage / promote-skill / publish-skill / audit；除 publish-skill 外全 fail-open | `audit` 盘点 staging 积压；`publish-skill --slug <slug>`（人工拍板）；`rehabilitate --recipe <id> --note "..."`（needs_review 康复） |
+| `ws_memory.py` | MEMEX 记忆库（EAL L1）：search 纯只读、scope 别名归一、共享脱敏器 | `search --ws-root . --query ...`（可选 `--scope`）；`add`（stage_report SOP 手工入库）；`audit --ws-root .` |
 | `ws_env_skill_router.py` | SKILL 两阶段路由 + SKILL_INDEX 重建（相对路径）+ 生产目录深核验 | `build-index --ws-root`；`check --ws-root --task-dir ...`（受理预检） |
 | `ws_config.py` | 工作区配置读写（kb.scope_aliases / org.sanitize_extra_patterns 等） | `get <键>`；`--self-test` |
 

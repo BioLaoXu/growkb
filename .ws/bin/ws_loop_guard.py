@@ -311,7 +311,8 @@ def main():
 
         safe_sid = fuse.session_id(obj)
         tool_name = str(obj.get("tool_name") or obj.get("toolName") or "").lower()
-        task_dir = fuse.infer_task_dir(_extract_file_path(obj), _extract_command(obj))
+        task_dir, task_src = fuse.infer_task_dir_ex(
+            _extract_file_path(obj), _extract_command(obj))
 
         do_halt = False
         halt_reason = ""
@@ -324,9 +325,25 @@ def main():
                 text = _extract_text(obj)
                 cmd = _extract_command(obj)
                 low = (text or "").lower()
-                # Track 3 Fast-Fail：致命信号（rc 拿不到时也扫文本）
-                fatal = ((rc is not None and (rc in (137, 124, 139) or rc < 0))
-                         or any(p in low for p in fuse.FATAL_PATTERNS))
+                # R-17（EAL v2 事故单）：rc<0 = 进程被信号终止（用户中断会话/宿主强杀，
+                # 如 timeout 进程被 SIGTERM）——绝不判环境致命、绝不硬锁，只记警告事件。
+                # 历史事故：rc=-1 被判 env_fatal → hard_halted → 被拦调用回喂 rc=-1 → 永续自锁。
+                interrupted = False
+                if rc is not None and rc < 0:
+                    interrupted = True
+                    fuse.append_event_idempotent(
+                        task_dir, "session_interrupt",
+                        {"session": safe_sid, "reason": "rc=%s (signal-terminated, exempt)" % rc,
+                         "reason_type": "session_interrupt"})
+                    rc = None                        # 按无退出码处理（不计失败、不清零）
+                # Track 3 Fast-Fail：致命信号（rc 拿不到时也扫文本；中断豁免不参与）。
+                # R-17 事故单（2026-12-13 实录）：rc==0 的真实成功命令也会因输出回显
+                # 测试夹具文本（如验证驱动里的 "Killed"）被判 env_fatal 硬锁——
+                # 修复：文本致命扫描仅在 rc 非 0 或拿不到 rc 时参与（强度不减：
+                # 真实失败路径的判定完全保留）。
+                fatal = ((not interrupted and rc is not None and rc in (137, 124, 139))
+                         or (not interrupted and rc != 0
+                             and any(p in low for p in fuse.FATAL_PATTERNS)))
                 if fatal and not st.get("hard_halted"):
                     do_halt = True
                     halt_reason = "fast_fail rc=%s" % rc
@@ -398,9 +415,11 @@ def main():
                                           ";".join(t["kind"] for t in trip)))
                         reason_type = "non_converging"
 
-        # 锁外执行 Level 2：hard_halt 内部会再开 ws_fuse 锁，避免嵌套 flock 死锁
+        # 锁外执行 Level 2：hard_halt 内部会再开 ws_fuse 锁，避免嵌套 flock 死锁。
+        # R-17 provenance：fallback 推断任务不写任务级硬锁，只落会话级锁 + loop_events。
         if do_halt:
-            fuse.hard_halt(safe_sid, task_dir, halt_reason, reason_type)
+            fuse.hard_halt_smart(safe_sid, task_dir, task_src,
+                                 halt_reason, reason_type)
             alerts = [{"kind": "halt", "msg": HALT_MSG % reason_type}]
         elif level1_details:
             alerts = level1_details

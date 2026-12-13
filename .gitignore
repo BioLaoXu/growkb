@@ -31,6 +31,8 @@ attachments/
 .codebuddy/agents.model_state.json
 # 本机差量配置覆写（模板 .ws/config.example.yaml 入库，本机值不入库）
 .ws/config.yaml
+# 预授权用量回执账本（R-04：运行时追加，不入库；台账 .ws/preapprove.yaml 本身入库）
+.ws/preapprove_usage.jsonl
 *.doc
 *.docx
 

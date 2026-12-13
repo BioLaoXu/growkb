@@ -195,7 +195,7 @@ planned ──▶ wip ──▶ done ──▶ delivered
 | `ws_manifest.py` | **v3.6 复现清单** capture/diff | `capture --task-dir`；`diff A B` |
 | `ws_agents_sync.py` | **v3.6 多智能体配置同步**（agents.config.yaml → agents/*.md） | `--scope project\|user`；`--check` |
 
-| `ws_learn.py` | **EAL 证据门控自学习编排核心**：三层资产漏斗（Memory→Recipe→Skill），除 publish-skill 外全 fail-open | `extract --task-dir`、`advise --product ... --request ...`、`record-usage --task-dir --outcome ...`、`promote-skill`、`publish-skill --id`、`audit` |
+| `ws_learn.py` | **EAL 证据门控自学习编排核心**：三层资产漏斗（Memory→Recipe→Skill），除 publish-skill 外全 fail-open | `extract --task-dir`、`advise --product ... --query ...`、`record-usage --task-dir --outcome ...`、`promote-skill`、`publish-skill --slug`、`rehabilitate --recipe ... --note ...`、`audit` |
 | `ws_guard_hook.py` | PreToolUse 守卫：拦直写 META.yaml、rm -rf projects/、拦真值保险箱路径级访问（stdin 协议，fail-open） | 由 `.codebuddy/settings.json` hook 调用 |
 > 原 `ws_disco_distill.py` / `ws_embodied_plan.py` / `ws_rrsi.py` / `ws_rsiflow_diag.py` / `ws_open_science_wal.py` 五个挂起原型已归档至 `.ws/archive/`（git 历史 `R` 记录可查；其 `validate_harness2_tree` 静态断链核验已精简并入 `ws_kb.sh check`）。
 

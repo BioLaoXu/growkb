@@ -15,7 +15,11 @@
    - 拦截已存在批准凭据 .ws_state/.contract_approved.json 后对 contract.yaml 的任何写改（批准后冻结）；
 4. 拦截向已封印（status: done|delivered）任务目录下 scripts/ results/ report.md
    ACCEPTANCE.md contract.yaml 的写入；
-5. 拦截在 projects/ 或 scratch/ 下向没有 .meta.yaml 的目录写 scripts/ 或 results/ 文件。
+5. 拦截在 projects/ 或 scratch/ 下向没有 .meta.yaml 的目录写 scripts/ 或 results/ 文件；
+6. R-04（EAL-FIX-03）：拦截 Agent 对预授权台账的任何写改——
+   Write/Edit 直写 `.ws/preapprove.yaml` / `.ws/preapprove_usage.jsonl`（精确相对路径）、
+   Bash 写重定向/写动词与 python -c 写意图（ws_gate.py preapprove 子命令白名单不受影响）；
+   contract.yaml 冻结判定同时检查 .contract_approved.json 与 .contract_preapproved.json。
 """
 import argparse
 import json
@@ -48,6 +52,10 @@ PYC_WRITE_INTENT_RE = re.compile(
 
 META_RE = re.compile(r"(?<![\w.])\.meta\.yaml", re.I)
 CONTRACT_RE = re.compile(r"(?<![\w.])contract\.yaml", re.I)
+# R-04（EAL-FIX-03）：预授权台账与用量回执账本——Agent 一律只读，写入仅能由
+# 用户终端的 ws_gate.py preapprove 子命令完成（其自身写文件不经过 shell 重定向）
+PREAPPROVE_TARGET_RE = re.compile(
+    r"(?<![\w.-])(?:\.ws/)?preapprove(?:_usage)?\.(?:yaml|jsonl)(?![\w.-])", re.I)
 BASH_WRITE_RE = re.compile(r"(?:>\s|>>\s|sed\s+(-[a-z]+\s+)*-i\b|\btee\b|\btruncate\b|"
                            r"perl\s+(-[a-z]+\s+)*-i\b|dd\s+.*of=)", re.I)
 # v3.7 修复（BUG-4）：容忍行尾注释——旧版 ^approved:\s*true\s*$ 对
@@ -168,6 +176,15 @@ def check_write_tool(tool_name, params, root):
     if not _is_below(abs_path, root):
         return None
     base = os.path.basename(abs_path).lower()
+    # R-04：预授权台账保护——置于 real_task_dir 判定之前，台账不在任务区内也会命中；
+    # 精确匹配工作区相对路径，避免误伤其他位置同名文件
+    try:
+        rel_root = os.path.relpath(abs_path, os.path.realpath(root)).replace("\\", "/")
+    except Exception:
+        rel_root = ""
+    if rel_root in (".ws/preapprove.yaml", ".ws/preapprove_usage.jsonl"):
+        return ("'%s' 是预授权台账（仅用户可维护，Agent 只读）。登记/撤销请由用户终端执行 "
+                "'.ws/bin/ws_gate.py preapprove ...'。" % rel_root)
     # v3.7 修复（BUG-4）：独立 real_task_dir 判定"是否任务区"——非任务区直接跳过 4/5，
     # 消除旧版 task_dir 被 os.path.dirname 兜底赋值导致的死代码
     real_task_dir = _task_root(abs_path, root)
@@ -181,11 +198,15 @@ def check_write_tool(tool_name, params, root):
     # 3. contract.yaml 状态触发式拦截
     if base == "contract.yaml" and real_task_dir and _is_below(real_task_dir, root):
         status = _task_status(real_task_dir)
-        approved_receipt = os.path.join(real_task_dir, ".ws_state", ".contract_approved.json")
-        # 已批准 → 契约冻结（修订须先 ws_gate.py approve --revoke）
-        if os.path.isfile(approved_receipt):
-            return ("contract.yaml 已批准冻结（.ws_state/.contract_approved.json 存在）。"
-                    "修订流程：用户终端执行 ws_gate.py approve --revoke 作废凭据 → 修改契约 → 重跑 approve 重批。")
+        # R-04：契约冻结同时检查常规批准凭据与预授权凭据（任一存在即只读）
+        state_dir = os.path.join(real_task_dir, ".ws_state")
+        receipts = ((".contract_approved.json", "批准凭据"),
+                    (".contract_preapproved.json", "预授权凭据"))
+        for receipt_name, receipt_tag in receipts:
+            if os.path.isfile(os.path.join(state_dir, receipt_name)):
+                return ("contract.yaml 已冻结（%s %s 存在）。修订流程：用户终端执行 "
+                        "ws_gate.py approve --revoke 作废凭据 → 修改契约 → 重跑 approve 重批。"
+                        % (receipt_tag, receipt_name))
         # 任何写入含 approved: true → 自批拦截（批准仅能由 ws_gate.py approve 签发）
         for content in _extract_content(params):
             if CONTRACT_APPROVED_TRUE_RE.search(content):
@@ -224,18 +245,22 @@ def check_write_tool(tool_name, params, root):
 
 
 def _write_targets(cmd):
-    """提取命令中带写入意图的 .meta.yaml / contract.yaml 目标 token。"""
+    """提取命令中带写入意图的 .meta.yaml / contract.yaml / 预授权台账目标 token。"""
     targets = []
     for m in re.finditer(r"(?:>\s*|>>\s*)([^\s;|&]+)", cmd):
         tgt = m.group(1).strip("'\"")
-        if META_RE.search(tgt) or CONTRACT_RE.search(tgt):
+        if META_RE.search(tgt) or CONTRACT_RE.search(tgt) or PREAPPROVE_TARGET_RE.search(tgt):
             targets.append(tgt)
     if re.search(r"sed\s+(?:-[a-z]+\s+)*-i|perl\s+(?:-[a-z]+\s+)*-i|\btee\b|\btruncate\b|dd\s+.*of=",
                  cmd, re.I):
         for m in re.finditer(r"([^\s;|&]*\.(?:meta\.yaml|yaml))", cmd, re.I):
             tgt = m.group(1).strip("'\"")
-            if META_RE.search(tgt) or CONTRACT_RE.search(tgt):
+            if (META_RE.search(tgt) or CONTRACT_RE.search(tgt)
+                    or PREAPPROVE_TARGET_RE.search(tgt)):
                 targets.append(tgt)
+        # R-04：写动词 + .jsonl 账本（yaml 通配覆盖不到 preapprove_usage.jsonl）
+        for m in re.finditer(r"([^\s;|&]*preapprove_usage\.jsonl)", cmd, re.I):
+            targets.append(m.group(1).strip("'\""))
     return targets
 
 
@@ -270,6 +295,9 @@ def _quoted_targets(clean):
 
 def _meta_contract_block_reason(tgt):
     """按目标 token 判定应拦截的文件类型；返回 block 原因或 None。"""
+    if PREAPPROVE_TARGET_RE.search(tgt):
+        return ("Shell redirection/write into the preapprove ledger is forbidden "
+                "(R-04: 仅用户可维护). Use '.ws/bin/ws_gate.py preapprove ...' in a user terminal.")
     if META_RE.search(tgt):
         return ("Shell redirection/sed -i into '.meta.yaml' is forbidden (v3.6 大小写不敏感). "
                 "Use '.ws/bin/ws_meta.py patch' instead.")
@@ -316,11 +344,18 @@ def check_bash(cmd, root):
     for m in re.finditer(r"python3?\s+(?:-\S+\s+)*-c\s+(?:'[^']*'|\"[^\"]*\")",
                          clean, re.I):
         inline = m.group(0)
-        hit = META_RE.search(inline) or CONTRACT_RE.search(inline)
+        hit = (META_RE.search(inline) or CONTRACT_RE.search(inline)
+               or PREAPPROVE_TARGET_RE.search(inline))
         if hit and PYC_WRITE_INTENT_RE.search(inline):
-            kind = ".meta.yaml" if META_RE.search(inline) else "contract.yaml"
+            if PREAPPROVE_TARGET_RE.search(inline):
+                kind = "the preapprove ledger"
+            elif META_RE.search(inline):
+                kind = ".meta.yaml"
+            else:
+                kind = "contract.yaml"
             return ("Inline python writing %s is forbidden by Harness guardrail "
-                    "(BUG-4 补漏). Use '.ws/bin/ws_meta.py patch' / 'ws_gate.py approve' instead."
+                    "(BUG-4/R-04 补漏). Use '.ws/bin/ws_meta.py patch' / "
+                    "'ws_gate.py approve' / user-terminal 'ws_gate.py preapprove' instead."
                     % kind)
     return None
 

@@ -260,8 +260,23 @@ def _check_preapprove(task_dir, contract, cpath, ref, st):
         if tid not in used and len(used) >= max_uses:
             return False, ("预授权条目 %s 已达次数上限（max_uses=%d，已用 %d 个任务）。"
                            "请用户上调/续期或改走逐卡 approve" % (ref, max_uses, len(used)))
+    # R-05（EAL v2）：已签发预授权回执防篡改校验——哈希或条目不一致一律拒绝（引导 --revoke 重审）；
+    # 完全一致时幂等放行，不覆写回执、不重复追加 usage 记录。
     csha = sha256_file(cpath)
-    atomic_write_json(os.path.join(st, ".contract_preapproved.json"), {
+    receipt_path = os.path.join(st, ".contract_preapproved.json")
+    if os.path.isfile(receipt_path):
+        try:
+            existing = json.load(open(receipt_path, encoding="utf-8"))
+        except Exception:
+            existing = None
+        if isinstance(existing, dict):
+            if existing.get("contract_sha256") != csha or \
+                    str(existing.get("entry_id") or "") != ref:
+                return False, ("contract.yaml 哈希或 preapprove_ref 与已签发预授权凭据不一致"
+                               "（疑似批准后篡改）。请用户终端执行 ws_gate.py approve --revoke 后重审。")
+            return True, ("contract ok（预授权命中：%s，expires=%s；幂等复验不覆写凭据）"
+                          % (ref, existing.get("expires_at")))
+    atomic_write_json(receipt_path, {
         "preapproved": True, "entry_id": ref, "task_id": tid,
         "profile": contract.get("profile"), "mode": contract.get("mode"),
         "expires_at": exp.isoformat(), "contract_sha256": csha,
@@ -277,25 +292,31 @@ def check_contract(task_dir, profile):
     if contract is None:
         return False, "contract.yaml 不存在（模板 .ws/templates/contract.yaml.tmpl）"
     st = state_dir(task_dir)
+    preapproved_msg = None
     if contract.get("approved") is not True:
         # EAL 选项 B 分级预授权：契约登记 preapprove_ref 且台账命中 → 免逐卡 approve；
         # 台账只读校验（台账本身仅用户可维护），不伪造 approve 凭据，走独立预授权回执。
         ref = str(contract.get("preapprove_ref") or "").strip()
-        if ref:
-            return _check_preapprove(task_dir, contract, cpath, ref, st)
-        return False, ("contract.yaml approved != true（须经用户 ws_gate.py approve 批准；"
-                       "例行类任务可由用户在 .ws/preapprove.yaml 台账登记预授权并在此契约登记 preapprove_ref）")
-    receipt_p = os.path.join(st, ".contract_approved.json")
-    if not os.path.isfile(receipt_p):
-        return False, "批准凭据 .ws_state/.contract_approved.json 不存在（须用户终端执行 approve）"
-    try:
-        receipt = json.load(open(receipt_p, encoding="utf-8"))
-    except Exception as e:
-        return False, "批准凭据解析失败：%s" % e
-    cur_sha = sha256_file(cpath)
-    if receipt.get("contract_sha256") != cur_sha:
-        return False, ("contract.yaml 哈希与批准凭据不一致（批准后契约被改动）。"
-                       "修订流程：ws_gate.py approve --revoke → 改契约 → 重跑 approve 重批。")
+        if not ref:
+            return False, ("contract.yaml approved != true（须经用户 ws_gate.py approve 批准；"
+                           "例行类任务可由用户在 .ws/preapprove.yaml 台账登记预授权并在此契约登记 preapprove_ref）")
+        ok_p, msg_p = _check_preapprove(task_dir, contract, cpath, ref, st)
+        if not ok_p:
+            return False, msg_p
+        preapproved_msg = msg_p
+    # R-03（EAL v2）：预授权命中不再提前 return——expected_outputs 非空校验两条路径同等执行
+    if preapproved_msg is None:
+        receipt_p = os.path.join(st, ".contract_approved.json")
+        if not os.path.isfile(receipt_p):
+            return False, "批准凭据 .ws_state/.contract_approved.json 不存在（须用户终端执行 approve）"
+        try:
+            receipt = json.load(open(receipt_p, encoding="utf-8"))
+        except Exception as e:
+            return False, "批准凭据解析失败：%s" % e
+        cur_sha = sha256_file(cpath)
+        if receipt.get("contract_sha256") != cur_sha:
+            return False, ("contract.yaml 哈希与批准凭据不一致（批准后契约被改动）。"
+                           "修订流程：ws_gate.py approve --revoke → 改契约 → 重跑 approve 重批。")
     outs = contract.get("expected_outputs") or []
     missing = []
 
@@ -316,6 +337,8 @@ def check_contract(task_dir, profile):
         missing.append(str(rel))
     if missing:
         return False, "expected_outputs 缺失/空文件: %s" % ", ".join(missing[:5])
+    if preapproved_msg:
+        return True, "contract ok（%s + %d 个预期产物）" % (preapproved_msg, len(outs))
     return True, "contract ok（approved + 凭据哈希一致 + %d 个预期产物）" % len(outs)
 
 
@@ -506,27 +529,36 @@ def check_review(task_dir, profile, mode):
     # v3.7 修复（BUG-6.4）：指纹强制比对——缺失或被改成 ""/null 也一律拒绝（防绕过）
     if verdict.get("scripts_sha256") != cur:
         return False, "冷审后 scripts/ 被改动（指纹不一致）——重新冷审或重跑 record-review"
-    # 蓝图 SYS-G6 / CHK-5（2026-12-11）：四项冷审裁决强校验
+    # R-02（EAL v2）：record-review 将原裁决包进 payload["raw"]，四项强校验必须解包读取；
+    # 顶层仅保证 verdict/round/指纹。VISUAL_UNVERIFIED 收紧为冒号形式，避免否定句文本误伤。
+    raw = verdict.get("raw") if isinstance(verdict.get("raw"), dict) else verdict
     blob = json.dumps(verdict, ensure_ascii=False)
-    if "VISUAL_UNVERIFIED" in blob:
+    if "VISUAL_UNVERIFIED:" in blob:
         return False, ("冷审含 VISUAL_UNVERIFIED（无看图证据）——"
                        "禁止凭代码猜图过关，须由多模态 Reviewer 重新冷审")
-    crit = verdict.get("scientific_critique")
+    crit = raw.get("scientific_critique")
     if not isinstance(crit, dict) or not any(
             isinstance(v, str) and v.strip() for v in crit.values()):
         return False, "scientific_critique 缺失或全空（魔鬼代言人质疑为模式A必答项）"
-    bc = verdict.get("block_category")
+    bc = raw.get("block_category")
     if not isinstance(bc, str) or not bc.strip():
         return False, "block_category 缺失（EAL 归因必填：none|recipe_premise_mismatch|method_failed|coding_bug|visual_issue|env_oom|other）"
-    checked = verdict.get("visual_assets_checked")
-    if not isinstance(checked, list) or not checked:
-        return False, "visual_assets_checked 缺失或为空（必须逐张列出亲看过的交付图）"
+    if verdict.get("verdict") == "pass" and str(bc).strip().lower() != "none":
+        return False, ("pass 裁决的 block_category 必须为 none（与 stage_report.md 枚举一致；"
+                       "当前为 %s——打回归因请提交 block 裁决）" % bc)
+    checked = raw.get("visual_assets_checked")
     imgs = []
     root = os.path.join(task_dir, "results")
     for dirpath, _dirs, files in os.walk(root):
         for f in files:
             if f.lower().endswith((".png", ".jpg", ".jpeg")):
                 imgs.append(os.path.relpath(os.path.join(dirpath, f), task_dir))
+    # 无图任务（len(imgs)==0）允许 visual_assets_checked 为空列表；有图必须逐张覆盖
+    if not isinstance(checked, list):
+        return False, "visual_assets_checked 缺失（必须列出亲看过的交付图；无图任务传 []）"
+    if imgs and not checked:
+        return False, ("results/ 有 %d 张交付图但 visual_assets_checked 为空——"
+                       "全量图审漏图裁决不予通过" % len(imgs))
     norm_checked = [str(p).replace("\\", "/").lstrip("./") for p in checked]
     missing = [rel for rel in imgs
                if not any(c.endswith(rel) or c.endswith("/" + rel) or os.path.basename(c) == os.path.basename(rel)
@@ -542,8 +574,19 @@ def check_review(task_dir, profile, mode):
 # ---------------- 子命令 ----------------
 
 def _refuse_non_interactive():
-    if os.environ.get("CODEBUDDY_SESSION_ID"):
-        return "检测到 CODEBUDDY_SESSION_ID（Agent 派生进程）——approve 必须由用户在终端执行。"
+    # R-04（EAL v2）：遍历 host.session_env_vars（含 ANTIGRAVITY_CONVERSATION_ID 等），
+    # 不再只认 CODEBUDDY_SESSION_ID 单一烙印；配置缺失时回落双默认。
+    env_vars = None
+    try:
+        import ws_config as _wscfg
+        env_vars = _wscfg.get("host.session_env_vars", default=None)
+    except Exception:
+        env_vars = None
+    if not env_vars:
+        env_vars = ["CODEBUDDY_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"]
+    for _env in env_vars:
+        if os.environ.get(str(_env)):
+            return ("检测到 %s（Agent 派生进程）——approve 必须由用户在终端执行。" % _env)
     if not sys.stdin.isatty():
         return "approve 需要交互式 TTY 确认——请由用户在终端直接执行本命令。"
     return None
@@ -561,6 +604,10 @@ def cmd_approve(args):
     if args.revoke:
         if os.path.isfile(receipt_p):
             os.remove(receipt_p)
+            # R-04（EAL v2）：预授权回执同步作废——解锁预授权任务的契约冻结闭环
+            _ppr = os.path.join(st, ".contract_preapproved.json")
+            if os.path.isfile(_ppr):
+                os.remove(_ppr)
             # v3.7 修复（BUG-6.2）：凭据作废的同时把 approved 翻回 false——否则解冻后
             # Agent 全量覆写修订契约时残留 approved: true 会被自批守卫拦死
             try:

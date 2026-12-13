@@ -23,6 +23,7 @@ v3（Fuse v3，熔断备忘 §6 权威规格，任务卡 20261212_fuse-v3-st1 �
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -76,9 +77,27 @@ def _infer_task_dir(text):
     return ws_fuse.infer_task_dir(text)
 
 
+def _infer_task_dir_ex(text):
+    """R-17 provenance：返回 (task_dir, src)，src∈path|fallback|""。"""
+    return ws_fuse.infer_task_dir_ex(text)
+
+
 def _check_halt(sid, tool_input):
     """防线 1：见物理熔断锁即 block。任务级锁由工具输入路径推断任务目录；
-    会话级兼容旧命名锁；另查 ws_fuse hard_halted 状态。"""
+    会话级兼容旧命名锁；另查 ws_fuse hard_halted 状态。
+    R-17 事故单（2026-12-13 实录）：硬锁后连 reset 都被本防线拦截 → 永续自锁闭环，
+    且连续被拦会触发 pretool_wall 二次硬锁，Agent 侧永远无法自救。
+    修复：唯一豁免=合法自助解锁入口 ws_loop_guard.py reset（强度不减）。"""
+    try:
+        cmd = ""
+        if isinstance(tool_input, dict):
+            cmd = str(tool_input.get("command") or tool_input.get("cmd") or "")
+        elif isinstance(tool_input, str):
+            cmd = tool_input
+        if re.search(r"ws_loop_guard\.py\s+reset\b", cmd or ""):
+            return False
+    except Exception:
+        pass
     task_dir = _infer_task_dir(tool_input)
     if task_dir:
         tlock = os.path.join(task_dir, ".ws_state", ".executor_halted.json")
@@ -97,10 +116,10 @@ def _check_halt(sid, tool_input):
 
 
 def _consec_block_bump(sid, tool_input):
-    """防线 4：PreToolUse 连续被守卫拦截计数；达阈值自动 Hard Halt（pretool_wall，
-    任务级锁双落盘）。返回是否已硬锁。"""
-    task_dir = _infer_task_dir(tool_input)
-    return ws_fuse.block_bump(sid, task_dir) == "halt"
+    """防线 4：PreToolUse 连续被守卫拦截计数；达阈值自动 Hard Halt（pretool_wall）。
+    R-17 provenance：fallback 推断任务不写任务级硬锁（只留会话级锁 + loop_events）。"""
+    task_dir, task_src = _infer_task_dir_ex(tool_input)
+    return ws_fuse.block_bump(sid, task_dir, task_src) == "halt"
 
 
 def _consec_block_reset(sid):

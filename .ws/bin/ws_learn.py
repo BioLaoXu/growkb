@@ -24,6 +24,7 @@
 """
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -177,6 +178,22 @@ def _artifact_types(expected_outputs: List[str]) -> List[str]:
     return types[:6]
 
 
+def _manifest_artifact_paths(task_dir: Path) -> List[str]:
+    """R-18（EAL-FIX-13）：从 results/run_manifest.json 提取实际产物路径清单，
+    与契约 expected_outputs 合并成产物类型画像（fail-open）。"""
+    p = task_dir / "results" / "run_manifest.json"
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        res = data.get("results") or data.get("outputs") or {}
+        if isinstance(res, dict):
+            return [str(k) for k in res.keys()]
+        if isinstance(res, list):
+            return [str(x) for x in res]
+    except Exception:
+        pass
+    return []
+
+
 def _resistance_signals(task_dir: Path, dir_name: str) -> List[str]:
     sig: List[str] = []
     ev = _task_state_dir(task_dir) / "loop_events.jsonl"
@@ -196,8 +213,14 @@ def _resistance_signals(task_dir: Path, dir_name: str) -> List[str]:
 
 
 def _draft_resistance_memory(ws_root: Path, mem_id: str, scope: str,
-                             signals: List[str], task_pattern: str) -> Optional[str]:
-    """按阻力信号自动起草 1 条待审记忆到 .kb/memory/.staging/（已存在则跳过）。"""
+                             signals: List[str], task_pattern: str,
+                             task_id: str = "") -> Optional[str]:
+    """按阻力信号自动起草 1 条待审记忆到 .kb/memory/.staging/（已存在则跳过）。
+
+    R-14（EAL-FIX-09）：写入真实 task_id（task/applied_tasks），供 ws_meta.py seal
+    精确核查「本任务已有溯源经验」；并标 needs_refinement: True，advise/search
+    对占位草稿降噪（update/promote 后人工接管时置 False）。
+    """
     try:
         stg = ws_root / ".kb" / "memory" / ".staging"
         stg.mkdir(parents=True, exist_ok=True)
@@ -209,16 +232,18 @@ def _draft_resistance_memory(ws_root: Path, mem_id: str, scope: str,
             "Auto-drafted resistance lesson (needs human refinement): task hit "
             "resistance signals [%s]; pattern: %s. Record the concrete root cause, "
             "the fix that worked, and the generalizable prohibition." % (",".join(signals), task_pattern))
+        real_tid = str(task_id or "eal-auto-draft").strip() or "eal-auto-draft"
         entry = {
             "id": mem_id,
             "type": "gotcha",
             "scope": ",".join(sorted(_mem.scope_set(scope))) or "global",
-            "task": "eal-auto-draft",
+            "task": real_tid,
             "trigger": [t for t in ("resistance", "loop-trip", "review-block",
                                     "rework") if t],
             "content": content[:500],
             "evidence": "auto-drafted by ws_learn.py extract from %s" % ",".join(signals),
-            "applied_tasks": ["eal-auto-draft"],
+            "applied_tasks": [real_tid],
+            "needs_refinement": True,
             "memory_strength": 1.0,
             "half_life_days": _mem.DEFAULT_HALF_LIFE_DAYS,
             "created_epoch": round(now, 2),
@@ -233,6 +258,27 @@ def _draft_resistance_memory(ws_root: Path, mem_id: str, scope: str,
         return None
 
 
+# R-12：系统元字段键（时间戳等）不做脱敏改写——日期正则收紧后整表脱敏会毁掉 created_at
+_META_SAFE_KEYS = {"created_at", "created_epoch", "updated_at", "promoted_at",
+                   "expiration", "last_hit", "ts"}
+
+
+def _sanitize_deep(v: Any, _depth: int = 0) -> Any:
+    """R-12：递归脱敏业务值（dict/list/str）；_META_SAFE_KEYS 键原样保留。"""
+    if _depth > 6:
+        return v
+    if isinstance(v, dict):
+        return {k: (val if str(k) in _META_SAFE_KEYS else _sanitize_deep(val, _depth + 1))
+                for k, val in v.items()}
+    if isinstance(v, list):
+        return [_sanitize_deep(x, _depth + 1) for x in v]
+    if isinstance(v, str):
+        return _mem.sanitize_text(v)[0]
+    if isinstance(v, (int, float, bool)) or v is None:
+        return v
+    return _mem.sanitize_text(str(v))[0]
+
+
 def _build_recipe(task_dir: Path, meta: Dict[str, Any], contract: Dict[str, Any],
                   ws_root: Path) -> Tuple[Optional[Dict[str, Any]], str]:
     """构造 Recipe 字典；返回 (recipe 或 None, 说明)。超过 40 行返回 None。"""
@@ -241,13 +287,15 @@ def _build_recipe(task_dir: Path, meta: Dict[str, Any], contract: Dict[str, Any]
     slug = re.sub(r"-v[2-9]$", "", slug)
     slug = re.sub(r"[^a-z0-9\-]+", "-", slug.lower()).strip("-")[:40] or "task"
     product = _mem.sanitize_text(str(meta.get("product") or "global"))[0].strip() or "global"
-    recipe_id = "%s-%s" % (",".join(sorted(_mem.scope_set(product))) or "global", slug)
+    # R-12：多 product 的 recipe_id 用 `_` 连接（`,` 会破坏 recipe_id 作 yaml 文件名/账本键的语义）
+    recipe_id = "%s-%s" % ("_".join(sorted(_mem.scope_set(product))) or "global", slug)
 
     pattern_raw = str(contract.get("audience_and_question")
                       or meta.get("request") or dir_name)
     task_pattern = _mem.sanitize_text(pattern_raw)[0].splitlines()[0][:80]
 
-    params = dict(contract.get("parameters") or {})
+    # R-12：key_parameters 递归脱敏（系统元字段键跳过），不再只靠字段级兜底
+    params = _sanitize_deep(dict(contract.get("parameters") or {}))
     params = {k: v for k, v in list(params.items())[:8] if v is not None}
 
     keywords: List[str] = []
@@ -267,14 +315,17 @@ def _build_recipe(task_dir: Path, meta: Dict[str, Any], contract: Dict[str, Any]
         "source_task_ref": "redacted_%s" % (dir_name[:6] if re.match(r"^\d{8}", dir_name) else time.strftime("%Y%m")),
         "pipeline_skeleton": _script_chain(task_dir),
         "key_parameters": params,
-        "expected_artifact_types": _artifact_types(contract.get("expected_outputs") or []),
+        "expected_artifact_types": _artifact_types(
+            list(contract.get("expected_outputs") or []) +
+            _manifest_artifact_paths(task_dir)),
         "adaptation_hints": [],
         "sanitized": True,
         "created_at": today(),
     }
     # 去除值中残留的泄漏（参数值/骨架名），日期字段由代码注入不在脱敏前文本中
-    for key in ("task_pattern", "product"):
+    for key in ("task_pattern", "product", "slug"):
         recipe[key] = _mem.sanitize_text(str(recipe[key]))[0]
+    recipe["keywords"] = [_mem.sanitize_text(str(k))[0] for k in recipe["keywords"]]
     recipe["pipeline_skeleton"] = [_mem.sanitize_text(s)[0] for s in recipe["pipeline_skeleton"]]
     recipe["expected_artifact_types"] = [_mem.sanitize_text(s)[0] for s in recipe["expected_artifact_types"]]
 
@@ -303,6 +354,14 @@ def _build_recipe(task_dir: Path, meta: Dict[str, Any], contract: Dict[str, Any]
     return recipe, text
 
 
+def _norm_recipe_ref(v) -> Optional[str]:
+    """R-08：based_on_recipe 归一化——""/"null"/"none"/"~"（忽略大小写）一律视为 None。"""
+    s = str(v if v is not None else "").strip()
+    if not s or s.lower() in ("null", "none", "~"):
+        return None
+    return s
+
+
 def cmd_extract(args) -> int:
     try:
         ws_root = Path(args.ws_root or WS_ROOT_DEFAULT).resolve()
@@ -319,37 +378,68 @@ def cmd_extract(args) -> int:
                 contract = None
         if not contract:
             return out_json({"ok": True, "skipped": True, "reason": "L0/no contract.yaml"})
+        # R-07（EAL v2）：分级抽离门控——仅 bioinfo+exploratory 强制冷审 pass；
+        # engineering / locked_skill 只需 gate_receipt.ok，且存在 REVIEW_VERDICT 时不得为 block。
+        # R-08（EAL v2）：Novel / Reuse / Fork 三态——契约登记 based_on_recipe 且未显式 --fork-recipe
+        # 时判定 Reuse：不新建/不覆写配方卡，仅阻力信号起草 + 回执记 reused，杜绝碎片爆炸与静默覆写。
+        based_recipe = _norm_recipe_ref(contract.get("based_on_recipe"))
+        fork = bool(getattr(args, "fork_recipe", False))
         if not args.seed_approved:
             gate = _load_json_file(_find_one(task_dir, ".gate_receipt.json"))
             rv = _load_json_file(_find_one(task_dir, "REVIEW_VERDICT.json"))
             if gate.get("ok") is not True:
                 return out_json({"ok": True, "skipped": True,
                                  "reason": "gate_receipt ok!=true"})
-            if str(rv.get("verdict")) != "pass":
+            profile = str(contract.get("profile") or "bioinfo").strip().lower()
+            mode = str(contract.get("mode") or "exploratory").strip().lower()
+            if profile == "bioinfo" and mode == "exploratory":
+                if str(rv.get("verdict")) != "pass":
+                    return out_json({"ok": True, "skipped": True,
+                                     "reason": "review verdict!=pass"})
+            elif str(rv.get("verdict")) == "block":
                 return out_json({"ok": True, "skipped": True,
-                                 "reason": "review verdict!=pass"})
+                                 "reason": "review verdict=block"})
 
-        recipe, text_or_reason = _build_recipe(task_dir, meta, contract, ws_root)
+        recipe = None
         recipe_id = None
-        if recipe is not None:
-            rdir = ws_root / ".kb" / "recipes"
-            rdir.mkdir(parents=True, exist_ok=True)
-            (rdir / ("%s.yaml" % recipe["recipe_id"])).write_text(text_or_reason, encoding="utf-8")
-            recipe_id = recipe["recipe_id"]
+        reused = False
+        if based_recipe and not fork:
+            reused = True
+            recipe_id = based_recipe
+        else:
+            recipe, text_or_reason = _build_recipe(task_dir, meta, contract, ws_root)
+            if recipe is not None:
+                rdir = ws_root / ".kb" / "recipes"
+                rdir.mkdir(parents=True, exist_ok=True)
+                target = rdir / ("%s.yaml" % recipe["recipe_id"])
+                if target.exists():
+                    # 防静默覆写：重名时追加内容短哈希后缀（Novel 重名/Fork 场景）
+                    digest = hashlib.sha256(
+                        text_or_reason.encode("utf-8")).hexdigest()[:6]
+                    target = rdir / ("%s-%s.yaml" % (recipe["recipe_id"], digest))
+                target.write_text(text_or_reason, encoding="utf-8")
+                recipe_id = target.stem
 
         # 阻力信号 -> 自动起草 .staging 记忆
         signals = _resistance_signals(task_dir, task_dir.name)
         mem_draft = None
         if signals:
-            mem_id = ("mem-%s-%s" % (time.strftime("%Y%m%d"), recipe["slug"]))[:80] \
-                if recipe else "mem-%s-resistance" % time.strftime("%Y%m%d")
+            if not reused and recipe:
+                _slug, _prod, _pat = recipe["slug"], recipe["product"], recipe["task_pattern"]
+            elif reused and based_recipe:
+                _slug, _prod, _pat = based_recipe.split("-", 1)[-1], "global", task_dir.name
+            else:
+                _slug, _prod, _pat = "resistance", "global", task_dir.name
+            mem_id = ("mem-%s-%s" % (time.strftime("%Y%m%d"), _slug))[:80]
+            # R-14：草稿 task 溯源键与 ws_meta.seal 的 tid（meta id）对齐，
+            # 缺 id 时回落目录名；否则 seal 文本扫描找不到 tid 会误报 resistance_memory_required
             mem_draft = _draft_resistance_memory(
-                ws_root, mem_id, recipe["product"] if recipe else "global",
-                signals, recipe["task_pattern"] if recipe else task_dir.name)
+                ws_root, mem_id, _prod, signals, _pat,
+                task_id=str(meta.get("id") or task_dir.name))
 
-        # 回执供 ws_meta.py seal 的 memory_check 消费
+        # 回执供 ws_meta.py seal 的 memory_check 消费（R-08：Reuse 记 reused:true）
         receipt = {"ok": True, "skipped": False, "ts": now_iso(),
-                   "recipe": recipe_id, "memory_draft": mem_draft,
+                   "recipe": recipe_id, "reused": reused, "memory_draft": mem_draft,
                    "resistance_signals": signals, "seed_approved": bool(args.seed_approved)}
         try:
             _task_state_dir(task_dir).mkdir(parents=True, exist_ok=True)
@@ -372,8 +462,15 @@ def cmd_advise(args) -> int:
     try:
         ws_root = Path(args.ws_root or WS_ROOT_DEFAULT).resolve()
         ledger = _mem.load_usage_ledger(ws_root)
-        prod_tokens = _tokenize(args.product + " " + args.query)
+        # R-10：复用 tokenize_terms（英文 token + 中文 2-gram），中文查询可命中
+        prod_tokens = set(_mem.tokenize_terms(args.product + " " + args.query))
         prod_canon = sorted(_mem.scope_set(args.product)) or ["global"]
+        # R-11：双域隔离——工程/全局域查询只见 {global,workspace,harness}；
+        # 生信产品线只见本产品线 + global（不混入工程/治理记忆）
+        if args.product in ("global", "engineering", "workspace", "harness"):
+            allowed_scopes = {"global", "workspace", "harness"}
+        else:
+            allowed_scopes = set(prod_canon) | {"global"}
 
         # 1) 正式 Skill（仅 verified != false）
         skills_out: List[str] = []
@@ -387,6 +484,13 @@ def cmd_advise(args) -> int:
                     codes = [str(x).lower() for x in (s.get("product_codes") or [])]
                     if codes and not any(_mem.scope_match(c, args.product) for c in codes):
                         continue
+                    # R-11：无 product_codes 的 Skill 须词面命中才推荐（防无关 Skill 刷屏）
+                    if not codes:
+                        s_tokens = set(_mem.tokenize_terms(
+                            str(s.get("description", "")) + " " + str(s.get("load_when", "")) +
+                            " " + " ".join(str(t) for t in (s.get("tags") or []))))
+                        if not (prod_tokens & s_tokens):
+                            continue
                     skills_out.append("- Skill `%s`: %s" % (
                         s.get("skill_id"), str(s.get("description", ""))[:60]))
                     if len(skills_out) >= 2:
@@ -396,6 +500,7 @@ def cmd_advise(args) -> int:
 
         # 2) Top-N Recipe
         recipes: List[Tuple[float, Dict[str, Any]]] = []
+        nr_recipe_ids: List[str] = []
         rdir = ws_root / ".kb" / "recipes"
         if rdir.is_dir():
             for f in sorted(rdir.glob("*.yaml")):
@@ -406,27 +511,38 @@ def cmd_advise(args) -> int:
                 rec = (ledger.get("recipes") or {}).get(str(r.get("recipe_id") or f.stem)) or {}
                 reuse = int(rec.get("reused_pass_count") or 0)
                 cx = int(rec.get("counterexample_count") or 0)
-                kw = _tokenize(" ".join([str(r.get("product", ""))] +
-                                        [str(x) for x in (r.get("keywords") or [])] +
-                                        [str(r.get("task_pattern", ""))]))
+                kw = set(_mem.tokenize_terms(" ".join([str(r.get("product", ""))] +
+                                                       [str(x) for x in (r.get("keywords") or [])] +
+                                                       [str(r.get("task_pattern", ""))])))
+                overlap = len(prod_tokens & kw)
                 pm = 1 if _mem.scope_match(str(r.get("product", "")), args.product) else 0
-                score = 10.0 * pm + 1.5 * len(prod_tokens & kw) + 0.5 * (reuse - 2 * cx)
+                score = 10.0 * pm + 1.5 * overlap + 0.5 * (reuse - 2 * cx)
                 if str(rec.get("status")) == "needs_review":
-                    score -= 1000.0
+                    # R-10：needs_review 配方不做正面基线，仅末行警告
+                    nr_recipe_ids.append(str(r.get("recipe_id") or f.stem))
+                    continue
+                # R-10 门槛：产品线或词面至少一项命中，且 score > 0
+                if (pm <= 0 and overlap <= 0) or score <= 0:
+                    continue
                 recipes.append((score, r))
         recipes.sort(key=lambda x: x[0], reverse=True)
         recipes_out: List[str] = []
+        top_recipe_ids: List[str] = []
+        seen_recipe_ids: set = set()
         for score, r in recipes[: max(0, args.top_recipes)]:
             rec = (ledger.get("recipes") or {}).get(str(r.get("recipe_id"))) or {}
+            rid = str(r.get("recipe_id"))
+            # R-10：Novel 重名哈希后缀配方与原配方同 recipe_id——只取分高者，防重复展示/重复记账
+            if rid in seen_recipe_ids:
+                continue
+            seen_recipe_ids.add(rid)
+            top_recipe_ids.append(rid)
             recipes_out.append("- Recipe `%s` [%s] reuse=%s cx=%s: %s" % (
-                r.get("recipe_id"), rec.get("status", "active"),
+                rid, rec.get("status", "active"),
                 rec.get("reused_pass_count", 0), rec.get("counterexample_count", 0),
                 str(r.get("task_pattern", ""))[:50]))
-            if args.dry_run:
-                continue
-            bump_hits(ws_root, "recipes", str(r.get("recipe_id")), apply_task=None)
 
-        # 3) Top-N MEMEX 防线（同 product/global scope，按 ws_memory 能量打分）
+        # 3) Top-N MEMEX 防线（双域隔离 scope，按 ws_memory 能量打分）
         mems: List[Tuple[float, Dict[str, Any], Path]] = []
         now = time.time()
         for fpath, item, is_stg in _mem.load_all_memories(
@@ -435,24 +551,28 @@ def cmd_advise(args) -> int:
             if exp < today():
                 continue
             sc = _mem.scope_set(str(item.get("scope", "")))
-            if not (sc & set(prod_canon) or sc & {"global", "workspace"}):
+            if not (sc & allowed_scopes):
                 continue
-            trigs = [_mem.normalize_trigger(str(x)) for x in (item.get("trigger") or [])]
+            # R-11：占位草稿降噪——needs_refinement 草稿与 eal-auto-draft 占位不推荐
+            if item.get("needs_refinement") is True or str(item.get("task")) == "eal-auto-draft":
+                continue
+            trigs = [_mem.normalize_trigger(t) for t in _mem.parse_triggers(item.get("trigger"))]
             qn = _mem.normalize_trigger(args.query)
             hits = sum(1 for t in trigs if t and (t in qn or qn in t))
-            score = _mem.compute_memt_retention_energy(item, now) * (hits * 2.5 +
-                     _mem.jaccard_2gram(args.query, str(item.get("content", ""))) * 3.5)
+            # R-11：.staging 待审记忆乘 0.6 权重（与 search 口径一致）
+            stage_weight = 0.6 if is_stg else 1.0
+            score = stage_weight * _mem.compute_memt_retention_energy(item, now) * (
+                hits * 2.5 + _mem.jaccard_2gram(args.query, str(item.get("content", ""))) * 3.5)
             if score > 0:
                 mems.append((score, item, fpath))
         mems.sort(key=lambda x: x[0], reverse=True)
         mems_out: List[str] = []
+        top_mem_ids: List[str] = []
         for score, item, _f in mems[: max(0, args.top_memories)]:
+            top_mem_ids.append(str(item.get("id")))
             mems_out.append("- MEMEX `%s` (%s): %s" % (
                 item.get("id"), item.get("type"),
                 str(item.get("content", ""))[:60]))
-            if args.dry_run:
-                continue
-            bump_hits(ws_root, "memories", str(item.get("id")), apply_task=None)
 
         # 输出 <=25 行 Markdown
         lines = ["## EAL Advice (product=%s, query=%s)" % (args.product, args.query[:40])]
@@ -465,6 +585,10 @@ def cmd_advise(args) -> int:
         if mems_out:
             lines.append("### MEMEX Defenses (write into prohibitions)")
             lines += mems_out
+        if nr_recipe_ids:
+            # R-10：needs_review 配方不做正面基线，仅末行警告
+            lines.append("### Needs-review recipes (excluded from baseline)")
+            lines.append("- %s" % ", ".join(nr_recipe_ids[:5]))
         if len(lines) == 1:
             lines.append("(no prior art matched; treat as novel task)")
         if len(lines) > ADVICE_MAX_LINES:
@@ -483,6 +607,10 @@ def cmd_advise(args) -> int:
             except Exception as e:
                 sys.stderr.write("[ws_learn] advice --out fail-open: %s\n" % e)
         print(md)
+        # R-10：命中统计合并为单次批量写（Top-N 截断后一次加锁落账本，dry-run 不记账）
+        if not args.dry_run:
+            _mem.record_usage_stats_batch(ws_root, "recipes", top_recipe_ids)
+            _mem.record_usage_stats_batch(ws_root, "memories", top_mem_ids)
         # 元信息走 stderr（stdout 专供 Markdown 消费；--out 时 shell 可解析 stderr JSON）
         sys.stderr.write(json.dumps({"ok": True, "lines": len(lines[:ADVICE_MAX_LINES]),
                                      "skills": len(skills_out), "recipes": len(recipes_out),
@@ -506,7 +634,7 @@ def cmd_record_usage(args) -> int:
             return out_json({"ok": True, "skipped": True, "reason": "L0/no contract.yaml"})
         contract = load_simple_yaml(cpath.read_text(encoding="utf-8"))
         task_id = task_dir.name
-        recipe_id = contract.get("based_on_recipe") or None
+        recipe_id = _norm_recipe_ref(contract.get("based_on_recipe"))
         applied_mems = [str(x) for x in (contract.get("applied_memories") or [])]
         touched = {"recipes": 0, "memories": 0, "promote_ready": False, "needs_review": False}
 
@@ -522,8 +650,10 @@ def cmd_record_usage(args) -> int:
                     cx = len(rec.get("counterexample_tasks") or [])
                     if len(entries) >= PROMOTE_THRESHOLD and cx < NEEDS_REVIEW_THRESHOLD \
                             and rec.get("status") not in ("promoted", "needs_review"):
+                        # R-18：仅状态首次跃迁时置位+播报（prev_status 由外层捕获）
+                        if rec.get("status") != "promote_ready":
+                            touched["promote_ready"] = True
                         rec["status"] = "promote_ready"
-                        touched["promote_ready"] = True
                     touched["recipes"] += 1
                 else:
                     reason = args.reason_code or "unknown"
@@ -536,8 +666,10 @@ def cmd_record_usage(args) -> int:
                             cxs.append({"task_id": task_id, "reason_code": reason, "ts": today()})
                         rec["counterexample_count"] = len(cxs)
                         if len(cxs) >= NEEDS_REVIEW_THRESHOLD and rec.get("status") != "promoted":
+                            # R-18：仅状态首次跃迁时置位+播报
+                            if rec.get("status") != "needs_review":
+                                touched["needs_review"] = True
                             rec["status"] = "needs_review"
-                            touched["needs_review"] = True
                     else:
                         inc = rec.setdefault("non_recipe_incidents", [])
                         if not any(isinstance(e, dict) and e.get("task_id") == task_id
@@ -601,9 +733,12 @@ def cmd_promote_skill(args) -> int:
         body_lines = [
             "# %s（EAL 两阶段发布草稿 · 待人工审核）" % slug,
             "",
-            "> 由 Recipe `%s` 升华（reused_pass_count=%d，reused_tasks=%s）。" % (
+            # R-12：只写 reused_pass_count 与脱敏年月，不写含 YYYYMMDD_ 的原始任务名
+            "> 由 Recipe `%s` 升华（reused_pass_count=%d，复用月份：%s）。" % (
                 args.recipe, reuse,
-                json.dumps([e.get("task_id") for e in (rec.get("reused_tasks") or []) if isinstance(e, dict)], ensure_ascii=False)),
+                "、".join(sorted({str(e.get("ts", ""))[:7]
+                                  for e in (rec.get("reused_tasks") or [])
+                                  if isinstance(e, dict) and e.get("ts")})[:6]) or "n/a"),
             "",
             "## 参考脚本骨架（命名约定，非可执行拷贝）",
             "",
@@ -614,7 +749,11 @@ def cmd_promote_skill(args) -> int:
         body_lines += ["", "## 预期产物类型", ""]
         body_lines += ["- %s" % t for t in (recipe.get("expected_artifact_types") or [])]
         body_lines += ["", "## 关联避坑记忆", ""]
-        rel = [k for k, v in (ledger.get("memories") or {}).items()]
+        # R-12：只列与本配方复用任务有交集的记忆 id（不再倾倒全账本），避免任务名/范围泄漏
+        reused_ids = {e.get("task_id") for e in (rec.get("reused_tasks") or [])
+                      if isinstance(e, dict)}
+        rel = [k for k, v in (ledger.get("memories") or {}).items()
+               if isinstance(v, dict) and set(v.get("applied_tasks") or []) & reused_ids]
         body_lines += ["- `%s`" % k for k in rel[:5]] or ["-（无）"]
         body_lines += ["", "## 适配提示", ""]
         body_lines += ["- %s" % h for h in (recipe.get("adaptation_hints") or [])] or ["-（无）"]
@@ -630,6 +769,46 @@ def cmd_promote_skill(args) -> int:
         return out_json({"ok": False, "error": str(e)}, 1)
 
 
+def cmd_rehabilitate(args) -> int:
+    """R-18：needs_review 配方康复——人工拍板后恢复为 active，可重新参与正面基线。"""
+    try:
+        if not str(args.note or "").strip():
+            return out_json({"ok": False,
+                             "error": "rehabilitate 需要人工 --note 说明康复依据（根因已修复/误判归因等）"}, 1)
+        ws_root = Path(args.ws_root or WS_ROOT_DEFAULT).resolve()
+        rfile = ws_root / ".kb" / "recipes" / ("%s.yaml" % args.recipe)
+        if not rfile.is_file():
+            return out_json({"ok": False, "error": "recipe not found: %s" % args.recipe}, 1)
+        ledger = _mem.load_usage_ledger(ws_root)
+        rec = (ledger.get("recipes") or {}).get(args.recipe) or {}
+        if rec.get("status") != "needs_review" and not args.force:
+            return out_json({"ok": False, "error":
+                             "recipe %s status=%s（非 needs_review，无需康复；确需重置加 --force）"
+                             % (args.recipe, rec.get("status") or "active")}, 1)
+        note, _ = _mem.sanitize_text(str(args.note).strip())
+
+        def _mut(data):
+            r = data.setdefault("recipes", {}).setdefault(args.recipe, {})
+            r["status"] = "active"
+            r["rehabilitated_at"] = today()
+            r["rehabilitation_note"] = note[:200]
+        ledger_update(ws_root, _mut)
+        # 配方卡正文留痕（fail-open：账本已记，正文可选）
+        try:
+            text = rfile.read_text(encoding="utf-8")
+            if "rehabilitation_note" not in text:
+                text += "\nrehabilitation_note: %s\nrehabilitated_at: %s\n" % (
+                    json.dumps(note[:200], ensure_ascii=False), today())
+                rfile.write_text(text, encoding="utf-8")
+        except Exception as e:
+            sys.stderr.write("[ws_learn] rehabilitate recipe-note fail-open: %s\n" % e)
+        return out_json({"ok": True, "recipe": args.recipe, "status": "active",
+                         "note": note[:200],
+                         "hint": "needs_review 已康复为 active；如需重新入库校验请继续复用统计"})
+    except Exception as e:
+        return out_json({"ok": False, "error": str(e)}, 1)
+
+
 def cmd_publish_skill(args) -> int:
     try:
         ws_root = Path(args.ws_root or WS_ROOT_DEFAULT).resolve()
@@ -641,11 +820,29 @@ def cmd_publish_skill(args) -> int:
         if hits:
             return out_json({"ok": False, "error":
                              "publish blocked: leakage detected: %s" % hits[:3]}, 1)
+        # R-13：大小写不敏感 + 行尾注释容忍地翻转 draft→active / false→true；
+        # 替换后重解析 frontmatter 强验，人工微调过的草稿不允许把 verified:false 发进正式目录
+        text = re.sub(r"^status:\s*draft\b[^\n]*$", "status: active", text, count=1,
+                      flags=re.M | re.I)
+        text = re.sub(r"^verified:\s*false\b[^\n]*$", "verified: true", text, count=1,
+                      flags=re.M | re.I)
+        fm_ok = False
+        try:
+            import yaml as _yaml
+            mfm = re.match(r"^---\s*\n(.*?)\n---\s*\n", text, re.S)
+            if mfm:
+                fm = _yaml.safe_load(mfm.group(1)) or {}
+                fm_ok = (str(fm.get("status", "")).strip().lower() == "active"
+                         and fm.get("verified") is True)
+        except Exception:
+            fm_ok = False
+        if not fm_ok:
+            return out_json({"ok": False, "error":
+                             "publish blocked: frontmatter rewrite verification failed "
+                             "(require status==active and verified==true after rewrite)"}, 1)
         dst_dir = ws_root / ".kb" / "docs" / "methods" / args.slug
         if dst_dir.exists():
             return out_json({"ok": False, "error": "target exists: %s" % dst_dir}, 1)
-        text = re.sub(r"^status:\s*draft\s*$", "status: active", text, count=1, flags=re.M)
-        text = re.sub(r"^verified:\s*false\s*$", "verified: true", text, count=1, flags=re.M)
         dst_dir.mkdir(parents=True, exist_ok=True)
         (dst_dir / "SKILL.md").write_text(text, encoding="utf-8")
         # 清理 .staging 草稿目录（发布即迁出，不在 methods/ 留任何副本）
@@ -687,6 +884,28 @@ def cmd_publish_skill(args) -> int:
 
 # ---------------------------------------------------------------- audit
 
+def _created_epoch(item: Dict[str, Any], fpath: Path) -> float:
+    """R-09：创建时间回退链 created_epoch → created_at/created → 文件 mtime；
+    修复旧版只认 created_epoch 导致历史条目被判「0 纪元必陈旧」的误报。"""
+    try:
+        v = item.get("created_epoch")
+        if v:
+            return float(v)
+    except (TypeError, ValueError):
+        pass
+    for k in ("created_at", "created"):
+        v = str(item.get(k) or "").strip()
+        if v:
+            try:
+                return time.mktime(time.strptime(v[:10], "%Y-%m-%d"))
+            except ValueError:
+                pass
+    try:
+        return fpath.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def cmd_audit(args) -> int:
     try:
         ws_root = Path(args.ws_root or WS_ROOT_DEFAULT).resolve()
@@ -696,18 +915,20 @@ def cmd_audit(args) -> int:
         stale_cut = now - args.stale_days * 86400.0
 
         staging_mems: List[str] = []
-        scopes_seen: set = set()
+        raw_scope_tokens: set = set()
         stale_mems: List[str] = []
         for fpath, item, is_stg in _mem.load_all_memories(mem_dir, include_staging=True):
             sid = str(item.get("id") or fpath.stem)
-            scopes_seen |= _mem.scope_set(str(item.get("scope", "")))
+            # R-09：统计原始未映射 scope token（归一化前的字面量），才能检出碎片
+            raw_scope_tokens |= {p.strip().lower()
+                                 for p in str(item.get("scope", "")).split(",") if p.strip()}
             if is_stg:
                 staging_mems.append(sid)
                 continue
             rec = (ledger.get("memories") or {}).get(sid) or {}
             legacy = int(item.get("hits", item.get("retrieved_hits", 0)) or 0)
             if int(rec.get("hits") or 0) + legacy == 0 \
-                    and float(item.get("created_epoch") or 0) < stale_cut:
+                    and _created_epoch(item, fpath) < stale_cut:
                 stale_mems.append(sid)
 
         drafts: List[str] = []
@@ -725,7 +946,7 @@ def cmd_audit(args) -> int:
                 needs_review.append(rid)
 
         alias_keys = set(_mem._scope_aliases().keys())
-        fragments = sorted(alias_keys & scopes_seen)
+        fragments = sorted(alias_keys & raw_scope_tokens)
 
         payload = {
             "ok": True,
@@ -761,6 +982,8 @@ def main() -> None:
     p.add_argument("--task-dir", required=True)
     p.add_argument("--seed-approved", action="store_true",
                    help="人工点名豁免门禁/冷审校验（Forward-Only 种子模式）")
+    p.add_argument("--fork-recipe", action="store_true",
+                   help="R-08：显式派生新配方（复用任务默认 Reuse 不新建/覆写）")
     _common(p)
     p.set_defaults(fn=cmd_extract)
 
@@ -792,6 +1015,13 @@ def main() -> None:
     p.add_argument("--slug", required=True)
     _common(p)
     p.set_defaults(fn=cmd_publish_skill)
+
+    p = sub.add_parser("rehabilitate", help="R-18：needs_review 配方人工康复回 active")
+    p.add_argument("--recipe", required=True)
+    p.add_argument("--note", required=True, help="康复依据（根因已修复/误判归因），必填")
+    p.add_argument("--force", action="store_true", help="非 needs_review 状态也强制重置")
+    _common(p)
+    p.set_defaults(fn=cmd_rehabilitate)
 
     p = sub.add_parser("audit", help="盘点 staging/草稿/陈旧/promote_ready/needs_review/碎片 scope")
     p.add_argument("--stale-days", type=int, default=180)

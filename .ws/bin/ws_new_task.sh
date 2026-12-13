@@ -110,6 +110,11 @@ mkdir -p "$task_abs/scripts" "$task_abs/results"
 info "创建任务：${parent_rel}/${task_dir}（批次 $batch）→ scripts/ + results/"
 
 [[ -n "$request" ]] || request="TODO：填写客户的原始需求"
+# R-18（EAL-FIX-13）：request 为空/TODO 占位时，advise 改用 slug 检索，避免 TODO 盲搜
+advise_query="$request"
+if [[ "$request" == TODO* ]]; then
+  advise_query="$slug"
+fi
 
 render_template "$TEMPLATE_DIR/META.yaml.tmpl" \
   ID "$task_dir" \
@@ -142,10 +147,17 @@ mkdir -p "$task_abs/.ws_state"
 if [[ -f "$WS_ROOT/.ws/bin/ws_learn.py" ]]; then
   # advise 的 Markdown 走 stdout（写入 --out），JSON 元信息走 stderr
   if eal_json=$(python3 "$WS_ROOT/.ws/bin/ws_learn.py" advise \
-        --product "${product:-global}" --query "$request" \
+        --product "${product:-global}" --query "$advise_query" \
         --out "$task_abs/.ws_state/eal_advice.md" 2>&1 >/dev/null); then
-    eal_n=$(echo "$eal_json" | grep -oE '"recipes": [0-9]+' | grep -oE '[0-9]+' || echo 0)
-    eal_m=$(echo "$eal_json" | grep -oE '"memories": [0-9]+' | grep -oE '[0-9]+' || echo 0)
+    eal_counts=$(printf '%s' "$eal_json" | python3 -c '
+import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+    print(int(d.get("recipes") or 0), int(d.get("memories") or 0))
+except Exception:
+    print(0, 0)' 2>/dev/null || echo "0 0")
+    eal_n=${eal_counts%% *}
+    eal_m=${eal_counts##* }
     info "EAL 开局建议：命中配方 ${eal_n:-0} 条 / 避坑记忆 ${eal_m:-0} 条 → .ws_state/eal_advice.md"
   else
     warn "EAL advise 失败（不影响建卡；可手动跑 ws_learn.py advise 补写 eal_advice.md）"

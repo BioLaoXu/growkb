@@ -48,8 +48,17 @@ kb:
   dir: ".kb"
   git_remote: ""                         # 默认留空：ws_kb.sh sync 只做本地 commit 并提示未配置远端，防误推他人仓库
   scope_aliases:                         # EAL Step1：scope 归一化（add/search/list 时自动映射，消除同义碎片）
+                                         # R-10：与实盘 .meta.yaml 既有规范码对齐（chip/atac/rnaseq/scatac/cut_tag）
     cuttag: "cut_tag"
     cut-tag: "cut_tag"
+    "cut&tag": "cut_tag"
+    atac-seq: "atac"
+    atacseq: "atac"
+    chip-seq: "chip"
+    chipseq: "chip"
+    chip_seq: "chip"
+    rna-seq: "rnaseq"
+    sc-atac: "scatac"
     workspace-harness: "harness"
     data-report: "report"
 
@@ -81,6 +90,7 @@ harness:
   turn_warn_tool_calls: 30               # 单轮软预警（接近上限提示收束）
   session_warn_tool_calls: 200           # 会话累计步提醒（建议 /compact；仅提醒，永不锁）
   executor_max_tool_calls: 120           # 旧键保留（Fuse v3 起不再是硬锁主键；仅向后兼容，可留空）
+  executor_warn_tool_calls: 40
   pretool_max_consecutive_blocks: 3      # PreToolUse 连续拦截自动熔断阈值
   contract_summary_max_lines: 30         # 契约摘要注入行数上限
   model_check_stale_days: 7              # 模型候选巡检过期天数
