@@ -212,7 +212,8 @@ def _fallback_scan_task_dir(ws_root):
                 continue
             mp = os.path.join(dirpath, ".meta.yaml")
             try:
-                blob = open(mp, encoding="utf-8", errors="ignore").read()
+                with open(mp, encoding="utf-8", errors="ignore") as _fh:
+                    blob = _fh.read()
             except Exception:
                 continue
             if not re.search(r"^status:\s*wip\b", blob, re.M):
