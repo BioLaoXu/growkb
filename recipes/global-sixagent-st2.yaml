@@ -1,0 +1,26 @@
+schema_version: 1
+recipe_id: global-sixagent-st2
+slug: sixagent-st2
+product: global
+keywords:
+- review
+- stage
+- 的三
+- gate
+- 改路
+- 残余
+- 六角
+- 色整
+task_pattern: 六角色整改路线图 Stage 2 残余修复：ws_gate.py 验收回路的三个缺陷（check_review 缺 7 值 block_category
+  枚举与
+origin_level: L1
+source_task_ref: redacted_202612
+pipeline_skeleton:
+- test_gate_stage2.py
+key_parameters: {}
+expected_artifact_types:
+- py (.py)
+- report (.md)
+adaptation_hints: []
+sanitized: true
+created_at: '2026-12-13'

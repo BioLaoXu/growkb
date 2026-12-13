@@ -73,3 +73,6 @@
 ## 2026-12-13 — chore(kb): promote 5 staging memories to formal (EAL v2 Phase 3 closure, user-approved)
 - 变更文件：5
 
+## 2026-12-14 — chore(kb): normalize fragment scope data-report -> report (OPT-02, plan-approved)
+- 变更文件：2
+
