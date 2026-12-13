@@ -200,3 +200,13 @@
 **用例映射**：验收脚本 T1=doc-T1（40 步放行拦第 41 次+prompt 恢复）；T2b=doc-T2（session_warn 仅提醒）；T2=doc-T3（Progress 衰减）；T3=doc-T4（精准清零）；T4=doc-T5 前半（假成功指纹）；T7=doc-T5 后半（rc137/rc=None 致命文本单次即停）；T5=doc-T6（pretool_wall 任务锁+幂等单条事件）；T6=doc-T7 前半（跨会话精准 reset）。
 
 **遗留归口**：doc-T7 后半（`ws_meta.py seal` 对 `env_fatal` 不扣 EAL 配方分）依赖 `reason_type` 感知，归 Stage 2（ws_gate/ws_meta 合并修复）实施；看板展示归 OPT-5/FIX-P2-01。施工期临时阈值 `turn_max=500`（`.ws/config.yaml` 注释已标）待 Stage 2 开工前回 40/30/200。
+
+**复核修复（2026-12-13，卡 scratch/202612/20261213_fuse-v3-fix，依据 docs/fuse-v3-acceptance-audit-and-fix-plan-20261213.md 六项缺陷裁定）**：
+- `FUSE-FIX-01`：删除 `ws_hooks_dispatch._check_halt` 的 `ws_loop_guard.py reset` 子串正则后门（实测 `echo PWNED # ws_loop_guard.py reset` 可 100% 穿透硬锁），恢复硬锁零豁免——方案 B 否决维持，解锁唯一入口=用户终端 reset / 看板 `POST /api/unhalt`；`test_eal.py` G12-a2 断言随之反转为拦截；
+- `FUSE-FIX-02`：`ws_loop_guard.cmd_reset` 由 None/set() 重载（`bool(set())==False` 死代码致 sweep 分支不可达）重构为显式 `mode = all | targeted | sweep_halted`——fallback 硬锁（无任务锁）经 `--task-dir <任意目录>` 即可清扫，健康并发会话严格保留；
+- `FUSE-FIX-03`：`_check_halt` 改用 `infer_task_dir_ex`，仅 `task_src=="path"` 受任务级锁约束——最新 wip 卡残留锁不再跨会话误拦无路径命令；`_fallback_scan_task_dir` 在 `CODEBUDDY_PROJECT_DIR` 存在时仅扫该根，沙箱夹具不外溢真实工作区；
+- `FUSE-FIX-04`：`ws_fuse` 模块级 `_cfg` 导包失败触发 NameError（破坏 fail-open）——`MAX_CONSEC_BLOCKS` 移入 try 块、except 兜底 3；
+- `FUSE-FIX-05`：`ENV_MAP` 补 `WS_REPORTER_PKG`；
+- `FUSE-FIX-06`：持久化专项回归 `.ws/tests/test_fuse_v3.py`（FUSE-T1~T7 + R1~R3 共 10 用例）。
+
+PRE-01 实机结论（子代理独立 session_id 且其 Bash 不触发工作区钩子链 → 熔断连坐不成立）实录见卡 20261212_fuse-v3-st1 `results/pre01_session_isolation.md`。

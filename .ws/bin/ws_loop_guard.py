@@ -198,9 +198,15 @@ def _precise_clear(script_edits, command):
 
 
 def cmd_reset(argv):
-    """v3 解锁：优先读任务锁 .executor_halted.json 的 session 字段精准清；
-    --all-sessions 全清；--session 显式指定；三者皆无时仅清扫 hard_halted
-    遗留的 ws_fuse 状态与其会话级伴生锁 + 旧版遗留计数文件。"""
+    """v3 解锁（FUSE-FIX-02 三态重构）：显式 mode 代替 None/set() 重载——旧版
+    targets=set() 时 bool(set())==False 使 sweep 分支整体不可达（双层死代码，
+    fallback 硬锁无法经官方路径解锁）。mode：
+      all          --all-sessions：清理全部 5 族状态/锁文件；
+      targeted     --session <sid>，或 --task-dir 任务锁内 session 字段命中：
+                     仅精准清理该会话文件（并发第三方会话严格保留）；
+      sweep_halted --以上均未命中：扫描 ws_fuse_*，仅清 hard_halted=True 的
+                     会话及其伴生锁；旧 v2 计数族（ws_loop_state_/ws_blocks_/
+                     ws_toolcalls_）顺手清扫；无主 ws_executor_halted_* 不越权。"""
     ap = argparse.ArgumentParser(prog="ws_loop_guard.py reset")
     ap.add_argument("--task-dir", default="")
     ap.add_argument("--session", default="")
@@ -214,6 +220,7 @@ def cmd_reset(argv):
     tmp = fuse.WS_TMP_ROOT
     families = ("ws_executor_halted_", "ws_fuse_", "ws_loop_state_",
                 "ws_blocks_", "ws_toolcalls_")
+    fam_re = re.compile(r"^(?:%s)(.+)\.json(?:\.lock)?$" % "|".join(families))
     removed = []
 
     def _rm(path):
@@ -228,66 +235,62 @@ def cmd_reset(argv):
             _rm(os.path.join(tmp, "%s%s.json" % (fam, sid)))
             _rm(os.path.join(tmp, "%s%s.json.lock" % (fam, sid)))
 
-    targets = None                                    # None = 全部会话
-    if not a.all_sessions:
-        sid = ""
-        if a.session:
-            sid = fuse.safe_sid(a.session)
-        elif a.task_dir:
-            tlock = os.path.join(a.task_dir, ".ws_state", ".executor_halted.json")
-            if os.path.isfile(tlock):
-                try:
-                    with open(tlock, "r", encoding="utf-8") as fh:
-                        sid = fuse.safe_sid(json.load(fh).get("session") or "")
-                except Exception:
-                    sid = ""
-        if sid:
-            targets = {sid}
-        else:
-            targets = set()                           # 无锁无指定 → 遗留清扫模式
+    target_sid = ""
+    if a.session:
+        target_sid = fuse.safe_sid(a.session)
+    elif a.task_dir:
+        tlock = os.path.join(a.task_dir, ".ws_state", ".executor_halted.json")
+        if os.path.isfile(tlock):
+            try:
+                with open(tlock, "r", encoding="utf-8") as fh:
+                    target_sid = fuse.safe_sid(json.load(fh).get("session") or "")
+            except Exception:
+                target_sid = ""
+    if a.all_sessions:
+        mode = "all"
+    elif target_sid:
+        mode = "targeted"
+    else:
+        mode = "sweep_halted"
 
-    if not os.path.isdir(tmp):
-        print(json.dumps({"ok": True, "removed": removed}, ensure_ascii=False))
-        return 0
-
-    if targets is None or targets:
-        for f in sorted(os.listdir(tmp)):
-            if not f.endswith(".json"):
-                continue
-            m = re.match(
-                r"^(ws_executor_halted_|ws_fuse_|ws_loop_state_|ws_blocks_|ws_toolcalls_)"
-                r"(.+)\.json$", f)
-            if not m:
-                continue
-            fam, fsid = m.group(1), m.group(2)
-            if targets is not None and fsid not in targets:
-                continue
-            if targets == set() and fam != "ws_fuse_":
-                # 遗留清扫模式：v2 旧计数文件（ws_loop_state_/ws_blocks_/ws_toolcalls_）
-                # 与旧硬锁文件一并清；v3 已不再写这些族。
-                pass
-            if fam == "ws_fuse_":
-                try:
-                    with open(os.path.join(tmp, f), "r", encoding="utf-8") as fh:
-                        d = json.load(fh)
-                except Exception:
-                    d = {}
-                # 无指定会话时仅动 hard_halted 遗留；指定会话则整文件清（解锁=全重置）
-                if targets == set() and not d.get("hard_halted"):
+    if os.path.isdir(tmp):
+        if mode == "all":
+            for f in sorted(os.listdir(tmp)):
+                if fam_re.match(f):
+                    _rm(os.path.join(tmp, f))
+        elif mode == "targeted":
+            _rm_session_files(target_sid)
+        else:                                          # sweep_halted
+            for f in sorted(os.listdir(tmp)):
+                if not f.endswith(".json"):
                     continue
-                _rm(os.path.join(tmp, f))
-                _rm(os.path.join(tmp, f + ".lock"))
-                _rm_session_files(fsid)               # 硬锁伴生的会话级兼容锁一并清
-            else:
-                if targets == set() and fam == "ws_executor_halted_":
+                m = re.match(
+                    r"^(ws_fuse_|ws_loop_state_|ws_blocks_|ws_toolcalls_)"
+                    r"(.+)\.json$", f)
+                if not m:
                     continue                          # 无主任务锁不越权清扫
-                _rm(os.path.join(tmp, f))
-                _rm(os.path.join(tmp, f + ".lock"))
+                fam, fsid = m.group(1), m.group(2)
+                if fam == "ws_fuse_":
+                    try:
+                        with open(os.path.join(tmp, f), "r",
+                                  encoding="utf-8") as fh:
+                            d = json.load(fh)
+                    except Exception:
+                        d = {}
+                    if not d.get("hard_halted"):
+                        continue                      # 健康并发会话严格保留
+                    _rm(os.path.join(tmp, f))
+                    _rm(os.path.join(tmp, f + ".lock"))
+                    _rm_session_files(fsid)           # 硬锁伴生兼容锁一并清
+                else:
+                    _rm(os.path.join(tmp, f))         # v2 遗留计数族顺手清
+                    _rm(os.path.join(tmp, f + ".lock"))
 
     if a.task_dir:
         _rm(os.path.join(a.task_dir, ".ws_state", ".executor_halted.json"))
 
-    print(json.dumps({"ok": True, "removed": removed}, ensure_ascii=False))
+    print(json.dumps({"ok": True, "mode": mode, "removed": removed},
+                     ensure_ascii=False))
     return 0
 
 

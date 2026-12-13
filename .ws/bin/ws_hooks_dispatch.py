@@ -85,21 +85,16 @@ def _infer_task_dir_ex(text):
 def _check_halt(sid, tool_input):
     """防线 1：见物理熔断锁即 block。任务级锁由工具输入路径推断任务目录；
     会话级兼容旧命名锁；另查 ws_fuse hard_halted 状态。
-    R-17 事故单（2026-12-13 实录）：硬锁后连 reset 都被本防线拦截 → 永续自锁闭环，
-    且连续被拦会触发 pretool_wall 二次硬锁，Agent 侧永远无法自救。
-    修复：唯一豁免=合法自助解锁入口 ws_loop_guard.py reset（强度不减）。"""
-    try:
-        cmd = ""
-        if isinstance(tool_input, dict):
-            cmd = str(tool_input.get("command") or tool_input.get("cmd") or "")
-        elif isinstance(tool_input, str):
-            cmd = tool_input
-        if re.search(r"ws_loop_guard\.py\s+reset\b", cmd or ""):
-            return False
-    except Exception:
-        pass
-    task_dir = _infer_task_dir(tool_input)
-    if task_dir:
+    FUSE-FIX-03（R-17 provenance）：仅当命令显式携带任务路径（task_src=="path"）
+    时才受该任务 .executor_halted.json 约束；fallback 推断不参与拦截——
+    最新 wip 卡残留锁不再跨会话连坐无辜命令。会话级锁与 hard_halted 状态
+    对本会话的全部命令始终生效。
+    FUSE-FIX-01（硬锁零后门，方案 B 否决维持）：严禁对任何命令文本（含
+    ws_loop_guard.py reset）开豁免——历史上曾以子串正则豁免 reset 导致
+    "echo x # ws_loop_guard.py reset" 100% 穿透硬锁。解锁唯一入口：
+    用户终端执行 ws_loop_guard.py reset，或看板 POST /api/unhalt（人工）。"""
+    task_dir, task_src = _infer_task_dir_ex(tool_input)
+    if task_dir and task_src == "path":
         tlock = os.path.join(task_dir, ".ws_state", ".executor_halted.json")
         if os.path.isfile(tlock):
             sys.stderr.write("[ws_hooks_dispatch] halt lock hit: %s\n" % tlock)

@@ -116,6 +116,7 @@ ENV_MAP = {
     "WS_TURN_MAX": ("harness.turn_max_tool_calls", int),
     "WS_TURN_WARN": ("harness.turn_warn_tool_calls", int),
     "WS_SESSION_WARN": ("harness.session_warn_tool_calls", int),
+    "WS_REPORTER_PKG": ("paths.reporter_pkg_dir", str),
     "KB_HOOK_DEBUG": ("harness.debug_hooks", "bool"),
 }
 

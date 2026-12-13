@@ -14,6 +14,8 @@ R-16（EAL-FIX-11）：把 v2.1 工单的 EAL 验收门禁固化为 unittest，�
 （G6 归档迁移与 G8 端到端建卡属重型实盘演练，由工单 6.2 通关命令集人工执行）
 """
 import json
+import argparse
+import io
 import os
 import shutil
 import subprocess
@@ -325,14 +327,17 @@ class EALG12GuardSelfRescue(unittest.TestCase):
         self.assertRegex(src, r"(?m)^import re$")
         self.assertIs(self.D.re, _re)
 
-    def test_a2_reset_cmd_bypasses_halt_check(self):
-        # 熔断锁在场时，官方解锁命令必须被 _check_halt 放行（白名单运行时生效）
+    def test_a2_reset_cmd_blocked_zero_backdoor(self):
+        # FUSE-FIX-01（2026-12-13 复核裁定，方案 B 否决维持）：硬锁零后门——
+        # 熔断锁在场时，任何命令（含官方解锁命令 reset）都必须被 _check_halt
+        # 拦截。旧版子串白名单曾被 "echo x # ws_loop_guard.py reset" 100% 穿透。
+        # 解锁唯一入口 = 用户终端 ws_loop_guard.py reset / 看板 POST /api/unhalt。
         self._write_lock(self.tlock)
         try:
             rc = self.D._check_halt(
                 "t_g12", {"command": "python3 .ws/bin/ws_loop_guard.py reset "
                                     "--task-dir %s" % self.task})
-            self.assertFalse(rc, "reset 白名单未生效（缺 import re 或逻辑回归）")
+            self.assertTrue(rc, "reset 后门回归：硬锁下的 reset 被放行")
         finally:
             os.remove(self.tlock)
 
@@ -391,6 +396,65 @@ class EALG12GuardSelfRescue(unittest.TestCase):
                 os.remove(os.path.join(os.environ["WS_TMP_ROOT"], f))
         if os.path.isfile(cls.tlock):
             os.remove(cls.tlock)
+
+
+class EALG13PreapproveRevoke(unittest.TestCase):
+    """G13（GAP-01 回归）：approve --revoke 对纯预授权任务（仅 .contract_preapproved.json）
+    必须解冻契约；双凭据任务两份全清；无凭据报错 exit 1。进程内驱动，
+    patch 掉 TTY/会话烙印判定（仅测试进程内，不影响 CLI 真实门禁）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, BIN)
+        import ws_gate
+        cls.gate = ws_gate
+
+    def _run_revoke(self, task):
+        ns = argparse.Namespace(task_dir=task, revoke=True)
+        # 会话烙印/TTY 门禁不在本测范围（且沙箱防删守卫要求 CODEBUDDY_SESSION_ID
+        # 必须在位，不能清空）——仅豁免交互确认，聚焦 revoke 凭据处理逻辑。
+        out = io.StringIO()
+        with unittest.mock.patch.object(self.gate, "_refuse_non_interactive",
+                                        return_value=None), \
+                unittest.mock.patch("sys.stdout", out):
+            rc = self.gate.cmd_approve(ns)
+        return rc, out.getvalue()
+
+    def test_a_pure_preapproved_revoke_unfreezes(self):
+        task = _make_task("g13_pure_ppr")
+        st = os.path.join(task, ".ws_state")
+        open(os.path.join(st, ".contract_preapproved.json"), "w").write(
+            json.dumps({"ok": True, "via": "preapprove"}))
+        with open(os.path.join(task, "contract.yaml"), "a") as fh:
+            fh.write("approved: true\n")
+        rc, out = self._run_revoke(task)
+        data = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(data.get("revoked"))
+        self.assertIn(".contract_preapproved.json", data.get("revoked_files", []))
+        self.assertFalse(os.path.exists(os.path.join(st, ".contract_preapproved.json")))
+        self.assertIn("approved: false",
+                      open(os.path.join(task, "contract.yaml")).read())
+
+    def test_b_both_credentials_both_revoked(self):
+        task = _make_task("g13_both")
+        st = os.path.join(task, ".ws_state")
+        for name in (".contract_approved.json", ".contract_preapproved.json"):
+            open(os.path.join(st, name), "w").write(json.dumps({"ok": True}))
+        rc, out = self._run_revoke(task)
+        data = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(rc, 0)
+        self.assertEqual(sorted(data.get("revoked_files", [])),
+                         [".contract_approved.json", ".contract_preapproved.json"])
+        for name in (".contract_approved.json", ".contract_preapproved.json"):
+            self.assertFalse(os.path.exists(os.path.join(st, name)))
+
+    def test_c_no_credentials_refused(self):
+        task = _make_task("g13_none")
+        rc, out = self._run_revoke(task)
+        data = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(rc, 1)
+        self.assertFalse(data.get("ok"))
 
 
 if __name__ == "__main__":

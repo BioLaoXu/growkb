@@ -34,17 +34,18 @@ try:
     SESSION_WARN = int(_cfg.get("harness.session_warn_tool_calls", default=200) or 200)
     MAX_CONSEC_FAIL = int(_cfg.get("harness.loop_guard_max_failures", default=3) or 3)
     MAX_SCRIPT_EDITS = int(_cfg.get("harness.loop_guard_max_script_edits", default=4) or 4)
+    MAX_CONSEC_BLOCKS = int(_cfg.get("harness.pretool_max_consecutive_blocks",
+                                     default=3) or 3)
     _legacy = _cfg.get("harness.executor_max_tool_calls")
 except Exception:                                    # noqa: BLE001 — fail-open 默认
     WS_TMP_ROOT = os.environ.get("WS_TMP_ROOT", "/data/tmp")
     TURN_WARN, TURN_MAX, SESSION_WARN = 30, 40, 200
     MAX_CONSEC_FAIL, MAX_SCRIPT_EDITS = 3, 4
+    MAX_CONSEC_BLOCKS = 3
     _legacy = None
 
 MAX_TRIP_FOR_HALT = 2
 MAX_ERR_FP_REPEAT = 3
-MAX_CONSEC_BLOCKS = int(_cfg.get("harness.pretool_max_consecutive_blocks", default=3) or 3) \
-    if not isinstance(_cfg, Exception) else 3
 
 REASON_TYPES = ("budget_pause", "pretool_wall", "non_converging", "env_fatal")
 FATAL_PATTERNS = (
@@ -194,14 +195,15 @@ def infer_task_dir(*texts):
 
 
 def _fallback_scan_task_dir(ws_root):
-    """R-17：兜底扫描工作区最新 wip 任务目录；score=mtime，contract.yaml 加权优先。"""
+    """R-17：兜底扫描工作区最新 wip 任务目录；score=mtime，contract.yaml 加权优先。
+    FUSE-FIX-03 子项：CODEBUDDY_PROJECT_DIR 存在且为目录时仅扫该根——生产环境两者
+    同值行为不变；沙箱/夹具请求不再外溢扫描真实工作区（跨环境互染根因）。"""
     best_dir, best_score = "", 0.0
-    roots = []
     env_root = os.environ.get("CODEBUDDY_PROJECT_DIR")
     if env_root and os.path.isdir(env_root):
-        roots.append(env_root)
-    if os.path.isdir(ws_root):
-        roots.append(ws_root)
+        roots = [env_root]
+    else:
+        roots = [ws_root] if os.path.isdir(ws_root) else []
     skip_dirs = {".git", ".kb", ".ws", ".codebuddy", "node_modules", ".snakemake", ".trash"}
     for base in roots:
         for dirpath, dirnames, files in os.walk(base):
@@ -325,7 +327,10 @@ def turn_bump(sid):
         st["turn_calls"] = int(st.get("turn_calls", 0)) + 1
         st["session_calls"] = int(st.get("session_calls", 0)) + 1
         hint = ""
-        if int(st["session_calls"]) >= SESSION_WARN and st["session_calls"] % 100 == 0:
+        # 会话级软提醒：阈值首中 + 此后每 100 步（FUSE-T2：仅提醒，永不锁）
+        if int(st["session_calls"]) >= SESSION_WARN and (
+                int(st["session_calls"]) == SESSION_WARN
+                or int(st["session_calls"]) % 100 == 0):
             hint = ("💬 会话累计 %d 步：建议 /compact 压缩上下文（仅提醒，永不锁）。"
                     % st["session_calls"])
         if st.get("turn_paused"):
