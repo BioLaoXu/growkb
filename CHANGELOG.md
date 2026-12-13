@@ -67,3 +67,6 @@
 ## 2026-12-13 — chore(kb): sync 2026-12-13
 - 变更文件：6
 
+## 2026-12-13 — chore(kb): purge fx-gate fixture pollution + add legit fuse-v3-fix recipe (EAL v2 gap fix)
+- 变更文件：3
+

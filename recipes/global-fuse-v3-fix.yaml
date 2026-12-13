@@ -1,0 +1,31 @@
+schema_version: 1
+recipe_id: global-fuse-v3-fix
+slug: fuse-v3-fix
+product: global
+keywords:
+- workspace
+- 恢复
+- global
+- 决维
+- 维持
+- 死代
+- 硬锁
+- 用户
+task_pattern: Workspace 基建用户。核心问题：①删除 aa5ac0f 引入的 reset 正则后门，恢复硬锁零豁免 （方案 B 否决维持）；②cmd_reset
+  死代
+origin_level: L1
+source_task_ref: redacted_202612
+pipeline_skeleton: []
+key_parameters:
+  turn_max_tool_calls: 500
+  turn_warn_tool_calls: 400
+  session_warn_tool_calls: 200
+  reset_mode_enum: all | targeted | sweep_halted
+  fuse_check_halt_provenance: path-only task lock; session lock always
+expected_artifact_types:
+- py (.py)
+- report (.md)
+- log (.log)
+adaptation_hints: []
+sanitized: true
+created_at: '2026-12-13'
