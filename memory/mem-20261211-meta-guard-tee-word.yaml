@@ -1,0 +1,25 @@
+id: mem-20261211-meta-guard-tee-word
+type: gotcha
+scope: harness
+task: 20261211_guard-cfg-dgm
+trigger:
+- ws_meta_guard
+- 链式写入误拦
+- meta patch 被拦
+- Shell redirection
+content: ws_meta_guard 对 bash 的链式写入判定会做写命令词匹配（ws_meta_guard.py CHAIN_WRITE_RE/BASH_WRITE_RE：重定向、tee、truncate、sed
+  -i、perl -i、dd of= 等，大小写不敏感）：命令参数文本里出现这些词的字面量（哪怕只是说明文字）+ 同命令任意位置引用 yaml 路径，会把该 yaml
+  token 当写目标拦整条命令。规避：bash 命令文本避免这些词的字面量；用 ws_meta.py patch 直呼 meta 文件路径本身安全（命令中无重定向、无上述词时不触发）。
+evidence: ws_meta.py patch 命令因 notes 文本含某写命令词字样被拦一次，去掉字面量后同一命令通过（rev2/rev3 连续成功）
+superseded: null
+applied_tasks:
+- 20261211_guard-cfg-dgm
+memory_strength: 1.0
+half_life_days: 90.0
+counterfactual_verified: true
+created_epoch: 1797001295.75
+status: formal
+created_at: '2026-12-11T15:01:35Z'
+expiration: '2027-06-09'
+needs_refinement: false
+promoted_at: '2026-12-13T15:38:50Z'

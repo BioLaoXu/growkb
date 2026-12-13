@@ -1,0 +1,28 @@
+id: mem-20261211-dgm-payload-scan-v2
+type: gotcha
+scope: harness
+task: 20261211_guard-cfg-dgm
+trigger:
+- DGM
+- 密封内核
+- ws_guard
+- 写文档被拦
+- SELF-MODIFICATION GUARD
+content: DGM 守卫 v2（已由用户终端应用）后：写类工具只判目标路径参数（filePath/target_file/file_path/path 四键），正文合法提及
+  SEALED_KERNEL_FILES 文件名不再误伤；bash 分支保留写动词正则。验收：P1(文档提及)由 block 翻转为 allow，N1(Edit
+  内核)/N2(bash rm)/N3(bash 重定向)保持 block，P2(bash grep) allow；基线与复测记录见 dgm 补丁卡与会话。历史教训：v1
+  全文扫描写类工具载荷致 6 例误伤（含 consec_blocks 达阈值熔断连锁），旧占位符绕行写法已废弃。
+evidence: 补丁应用后同套 5 用例复测全过；内核文件写分支锚点唯一、v2 标记完好
+superseded:
+- mem-20261211-dgm-payload-scan
+applied_tasks:
+- 20261211_guard-cfg-dgm
+memory_strength: 1.0
+half_life_days: 90.0
+counterfactual_verified: true
+created_epoch: 1797002516.42
+status: formal
+created_at: '2026-12-11T15:21:56Z'
+expiration: '2027-06-09'
+needs_refinement: false
+promoted_at: '2026-12-13T15:38:49Z'

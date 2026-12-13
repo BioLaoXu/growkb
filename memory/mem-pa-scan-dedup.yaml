@@ -1,0 +1,25 @@
+id: mem-pa-scan-dedup
+type: gotcha
+scope: harness
+task: 20261211_pa-suggest
+trigger:
+- 扫描统计
+- 计数虚高
+- 同 id 双份
+- 去重
+- suggest
+content: 对 projects/ 与 scratch/ 做全库扫描统计时，同一 task_id 可能双份存在（两棵树各一份），按目录逐个累加会虚高计数；凡聚合统计必须先按实体
+  id 去重再计数。任务模式归组时另注意：slug 需同时剥日期前缀与返工尾缀，否则同批返工任务会被拆成多组凑不足复用阈值。
+evidence: preapprove suggest 首版把同一任务计两次（4 实为 3）；去重后 unique_ids 与 passed 一致
+superseded: null
+applied_tasks:
+- 20261211_pa-suggest
+memory_strength: 1.0
+half_life_days: 90.0
+counterfactual_verified: true
+created_epoch: 1797004273.21
+status: formal
+created_at: '2026-12-11T15:51:13Z'
+expiration: '2027-06-09'
+needs_refinement: false
+promoted_at: '2026-12-13T15:38:51Z'

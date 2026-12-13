@@ -1,0 +1,27 @@
+id: mem-p2-snap-rex-join
+type: gotcha
+scope: workspace
+task: 20261212_p2-snap-halt
+trigger:
+- 正则模板注入
+- str.format 模板
+- re.Pattern
+- 快照守卫
+- selftest 真空断言
+content: ①正则模板串含字面量 {1,2} 量词时禁用 str.format 注入目标（会被当占位符报 KeyError），改用 .replace('{TARGET}',
+  re.escape(tok))；且已编译的 re.Pattern 对象没有 .format 属性——模板必须保持字符串形态、按需 re.search。②bash
+  写动词识别 sed -i 后常有表达式参数（如 s/a/b/g），「动词后紧跟目标」判定会漏拍；快照类纯增益守卫宜放宽为有界间隔（≤3 中间参数），漏拍有损、多拍无害。③自检断言要避免真空通过：断言『值未变化』类用例若前置步骤已把期望值写进目标，用例恒绿测不出缺陷——改用可观测副作用（审计日志行数/新增行）做实断言。
+evidence: selftest 两度 FAIL 抓出 AttributeError 与 KeyError；dispatch E2E 用例 3 bak 未更新钉死
+  sed 形态漏拍；改后 selftest 6/6 + E2E 4 用例全过
+superseded: null
+applied_tasks:
+- 20261212_p2-snap-halt
+memory_strength: 1.0
+half_life_days: 90.0
+counterfactual_verified: true
+created_epoch: 1797006860.94
+status: formal
+created_at: '2026-12-11T16:34:20Z'
+expiration: '2027-06-09'
+needs_refinement: false
+promoted_at: '2026-12-13T15:38:50Z'

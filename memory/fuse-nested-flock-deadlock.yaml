@@ -1,0 +1,26 @@
+id: fuse-nested-flock-deadlock
+type: gotcha
+scope: harness
+task: 20261212_fuse-v3-st1
+trigger:
+- 同进程二次 flock 死锁
+- hook 挂死 120s 超时
+- 连撞计数触发硬锁时挂死
+- flock LOCK_EX 嵌套
+content: 同一进程内两把同文件 flock 互斥锁嵌套必死锁（flock 按 open file description 而非进程持有）：任何'锁内回调需要再开同一把锁'的设计都禁止。正确模式=锁内仅判定、收集动作，锁释放后再执行副作用（如
+  hard_halt 四落盘）。附带两条同源纪律：①测试/验收脚本必须隔离 WS_TMP_ROOT 与一次性 session id，否则熔断状态会污染真实会话并造成跨用例假阳性；②rc=0
+  但输出含错误特征属假成功空转，不得触发 Progress 衰减，否则指纹计数永远累积不到阈值。
+evidence: ws_fuse.block_bump 旧版在 with fuse_state 内调 hard_halt→第 3 次连撞挂死 120s；验收脚本迭代期间硬锁链路端到端自证；修复后全量回归
+  81/81 + FUSE 23/23
+superseded: null
+applied_tasks:
+- 20261212_fuse-v3-st1
+memory_strength: 1.0
+half_life_days: 90.0
+counterfactual_verified: false
+created_epoch: 1797090720.57
+status: formal
+created_at: '2026-12-12T15:52:00Z'
+expiration: '2027-06-10'
+needs_refinement: false
+promoted_at: '2026-12-13T15:38:49Z'

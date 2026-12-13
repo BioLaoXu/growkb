@@ -70,3 +70,6 @@
 ## 2026-12-13 — chore(kb): purge fx-gate fixture pollution + add legit fuse-v3-fix recipe (EAL v2 gap fix)
 - 变更文件：3
 
+## 2026-12-13 — chore(kb): promote 5 staging memories to formal (EAL v2 Phase 3 closure, user-approved)
+- 变更文件：5
+
