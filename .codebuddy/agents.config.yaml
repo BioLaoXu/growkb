@@ -26,14 +26,14 @@ roles:
     permissionMode: plan              # 5.0 规范：plan 模式保证只读探查
     tools: [Read, Grep, Glob]
     disable-model-invocation: false   # 5.0 实测：true 会把角色整体移出可委派清单（非官方文档语义），全部角色必须 false
-    description: 只读探查生产目录、表头与 .kb 先例，回传 <=40 行结构化简报
+    description: 多组学只读侦察员：消费 ws_probe 探针核实模态/配对/尺度/桥梁六维事实与 .kb 先例，回传 ≤40 行结构化简报（禁执行禁写文件）
   bio-planner:
     enabled: true
     model: [glm-5.3, deepseek-v4-pro, minimax-m4, kimi-k3-2]   # 用户 2026-12-10 拍板（规划档）
     mode: agentic
     tools: [Read, Grep, Glob, Write]  # 仅写 contract.yaml / plan.md
     disable-model-invocation: false   # 允许用户与自动选择呼出
-    description: 依据侦察简报制定 contract.yaml 与 plan.md，不亲自写长分析代码
+    description: 首席多组学科学家：模式 A 契约规划（midwork_gates/client_deliverables/EAL 配方）+ 模式 B 三层归因复盘出 2-3 张下一步方案卡；不亲自写分析代码
   bio-executor:
     enabled: true
     model: [hy4flash-free, hy4flash, glm-5.3-flash, deepseek-v4.1-flash]   # 用户 2026-12-10 拍板

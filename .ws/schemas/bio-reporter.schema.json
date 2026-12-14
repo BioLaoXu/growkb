@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "bio-reporter output contract (.ws_state/out/bio-reporter.json)",
+  "type": "object",
+  "required": ["status", "mode", "files_written", "figures_inspected", "notes"],
+  "properties": {
+    "status": {"enum": ["done", "needs_user", "blocked"]},
+    "mode": {"enum": ["outline", "draft"]},
+    "files_written": {"type": "array", "minItems": 1},
+    "figures_inspected": {"type": "array"},
+    "notes": {"type": "string"}
+  }
+}

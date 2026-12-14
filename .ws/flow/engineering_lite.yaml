@@ -1,0 +1,54 @@
+schema_version: 1
+flow: engineering_lite
+max_pro_rounds: 1           # bio-executor-pro 接管上限，超限交人决策
+
+states:
+  init:
+    next: plan_a
+
+  plan_a:
+    type: agent
+    agent: bio-planner
+    mode: A
+    inputs: [".ws_state/eal_advice.md"]
+    output: ".ws_state/out/bio-planner.json"
+    schema: ".ws/schemas/bio-planner.schema.json"
+    next: await_contract_approve
+
+  await_contract_approve:
+    type: human_or_preapprove
+    check: "ws_gate.py check_contract"
+    next: execute_stats
+
+  execute_stats:
+    type: agent
+    agent: bio-executor
+    mode: stats
+    output: ".ws_state/out/bio-executor.json"
+    schema: ".ws/schemas/bio-executor.schema.json"
+    "on":
+      done: final_gate
+      blocked: escalate_pro
+      needs_user: await_user_decision
+
+  escalate_pro:
+    type: agent
+    agent: bio-executor-pro
+    mode: rescue
+    max_rounds_key: max_pro_rounds
+    output: ".ws_state/out/bio-executor.json"
+    schema: ".ws/schemas/bio-executor.schema.json"
+    "on":
+      done: final_gate
+      blocked: await_user_decision
+    on_max_rounds: await_user_decision
+
+  final_gate:
+    type: script
+    cmd: "python3 .ws/bin/ws_gate.py --task-dir {task_dir}"
+    next: done
+
+  await_user_decision:
+    type: human
+
+  done: {}

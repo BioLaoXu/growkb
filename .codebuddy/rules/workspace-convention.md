@@ -17,3 +17,6 @@ updatedAt: 2026-12-10T00:00:00.000Z
 6. **回溯与查询**：用户问「做过哪些分析 / 某分析在哪」先跑 `ws_find.sh` / `ws_check.sh` 结合 `.index.md` 回答；受理新需求前先查 `.kb/.index.md` 避免重复造轮子。
 
 命名细则与检查器裁决（`ws_naming_lint.py` / `ws_script_lint.py`）见手册 §7；既有 `done`/`delivered` 任务产物只读，重做建 `<日期>_<slug>-v2` 新任务。
+7. **L2 六角色编排律**：`L2 bioinfo` 任务开工先执行 `ws_flow.py init --task-dir <任务>`；每步结束后必须执行 `ws_flow.py advance` 与 `ws_flow.py next` 并严格按返回状态派发对应子代理/脚本，严禁凭经验跳步或擅自越权合并角色职责。
+8. **交接首行契约**：派发六角色子代理时，任务首行固定写 `TASK_DIR=<相对或绝对路径>  MODE=<角色模式>  ROUND=<n>`，并要求其结束前按对应 Schema 落盘 `.ws_state/out/<role>.json`。
+9. **状态机等待人工指令**：当 `ws_flow.py next` 返回 `ask_user` / `wait_tty`（如契约审批、大纲确认、Mid-Work 异常复盘或超过重做上限）时，立即停下来向用户展示证据与候选方案，严禁私自代签或硬推下一步。

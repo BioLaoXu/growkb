@@ -1,0 +1,172 @@
+schema_version: 1
+flow: bio_pipeline
+max_rework_rounds: 1        # bio-executor 冷审打回自修上限，超限自动升档 pro
+max_pro_rounds: 1           # bio-executor-pro 接管上限，超限交人决策
+max_critic_rounds: 2        # SYS-G13 模式 B Critic 硬上限
+
+states:
+  init:
+    next: scout
+
+  scout:
+    type: agent
+    agent: bio-scout
+    pre_hook: "python3 .ws/bin/ws_probe.py --task-dir {task_dir}"
+    output: ".ws_state/out/bio-scout.json"
+    schema: ".ws/schemas/bio-scout.schema.json"
+    next: plan_a
+
+  plan_a:
+    type: agent
+    agent: bio-planner
+    mode: A
+    inputs: [".ws_state/out/bio-scout.json", ".ws_state/eal_advice.md"]
+    output: ".ws_state/out/bio-planner.json"
+    schema: ".ws/schemas/bio-planner.schema.json"
+    next: await_contract_approve
+
+  await_contract_approve:
+    type: human_or_preapprove
+    check: "ws_gate.py check_contract"
+    next: execute_stats
+
+  execute_stats:
+    type: agent
+    agent: bio-executor
+    mode: stats
+    output: ".ws_state/out/bio-executor.json"
+    schema: ".ws/schemas/bio-executor.schema.json"
+    "on":
+      done: midwork_check
+      needs_planner: diagnose_b
+      blocked: escalate_pro
+      needs_user: await_user_decision
+
+  midwork_check:
+    type: script
+    cmd: "python3 .ws/bin/ws_flow.py check-health --task-dir {task_dir}"
+    "on":
+      ok: execute_plots
+      anomaly: diagnose_b
+
+  diagnose_b:
+    type: agent
+    agent: bio-planner
+    mode: B
+    inputs: [".ws_state/out/bio-executor.json", "results/data_health.json"]
+    output: ".ws_state/out/bio-planner.json"
+    schema: ".ws/schemas/bio-planner.schema.json"
+    next: await_user_decision
+
+  execute_plots:
+    type: agent
+    agent: bio-executor
+    mode: plots
+    output: ".ws_state/out/bio-executor.json"
+    schema: ".ws/schemas/bio-executor.schema.json"
+    "on":
+      done: review_a          # mode=locked_skill 且无异常时可按 contract 路由跳过至 report_outline
+      needs_planner: diagnose_b
+      blocked: escalate_pro
+      needs_user: await_user_decision
+
+  review_a:
+    type: agent
+    agent: bio-reviewer
+    mode: A
+    pre_hook: "python3 .ws/bin/ws_contact_sheet.py --task-dir {task_dir}"
+    output: ".ws_state/out/bio-reviewer.json"
+    schema: ".ws/schemas/bio-reviewer.schema.json"
+    post_hook: "python3 .ws/bin/ws_gate.py record-review --task-dir {task_dir} --verdict-json @{output}"
+    "on":
+      pass: report_outline    # 若 scientific_critique 提示严重混杂/弱结论，可按需走 debrief_b
+      block: rework
+
+  debrief_b:                  # 触点 B · 结题科学复盘（按需进入）
+    type: agent
+    agent: bio-planner
+    mode: B
+    inputs: [".ws_state/REVIEW_VERDICT.json", "results/data_health.json"]
+    output: ".ws_state/out/bio-planner.json"
+    schema: ".ws/schemas/bio-planner.schema.json"
+    next: report_outline
+
+  rework:
+    type: agent
+    agent: bio-executor
+    mode: rework
+    max_rounds_key: max_rework_rounds
+    output: ".ws_state/out/bio-executor.json"
+    schema: ".ws/schemas/bio-executor.schema.json"
+    "on":
+      done: review_a
+      blocked: escalate_pro
+      needs_planner: diagnose_b
+    on_max_rounds: escalate_pro
+
+  escalate_pro:
+    type: agent
+    agent: bio-executor-pro
+    mode: rescue
+    max_rounds_key: max_pro_rounds
+    output: ".ws_state/out/bio-executor.json"
+    schema: ".ws/schemas/bio-executor.schema.json"
+    "on":
+      done: review_a
+      needs_planner: diagnose_b
+      blocked: await_user_decision
+    on_max_rounds: await_user_decision
+
+  report_outline:             # >=3 板块或正式交付先出大纲；单板块微报告可直接跳 report_draft
+    type: agent
+    agent: bio-reporter
+    mode: outline
+    output: ".ws_state/out/bio-reporter.json"
+    schema: ".ws/schemas/bio-reporter.schema.json"
+    "on":
+      needs_user: await_outline_approve
+      done: report_draft
+
+  await_outline_approve:      # SYS-G13：Option B 默认由主控对话确认 + approve-outline；strict=true 走 Option A
+    type: outline_gate
+    next: report_draft
+
+  report_draft:
+    type: agent
+    agent: bio-reporter
+    mode: draft
+    output: ".ws_state/out/bio-reporter.json"
+    schema: ".ws/schemas/bio-reporter.schema.json"
+    next: delivery_build
+
+  delivery_build:
+    type: script
+    cmd: "python3 .ws/bin/ws_delivery_build.py --task-dir {task_dir}"
+    "on":
+      ok: critic_b            # 正式客户交付触发 critic_b；内部轻量报告可直接 final_gate
+      fail: report_draft
+
+  critic_b:
+    type: agent
+    agent: bio-reviewer
+    mode: B
+    max_rounds_key: max_critic_rounds
+    output: ".ws_state/out/bio-reviewer-critic.json"
+    schema: ".ws/schemas/bio-reviewer.schema.json"
+    "on":
+      approved: final_gate
+      revise: report_draft
+    on_max_rounds: await_user_decision
+
+  final_gate:
+    type: script
+    cmd: "python3 .ws/bin/ws_gate.py --task-dir {task_dir}"
+    next: pack_and_seal
+
+  pack_and_seal:
+    type: script
+    cmd: "bash .ws/bin/ws_pack.sh -T {task_rel} && python3 .ws/bin/ws_meta.py seal {task_dir}"
+    next: done
+
+  await_user_decision:
+    type: human

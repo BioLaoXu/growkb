@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "bio-executor / bio-executor-pro output contract (.ws_state/out/bio-executor.json)",
+  "type": "object",
+  "required": ["status", "mode", "scripts_run", "artifacts", "data_health_path", "figures_reviewed", "lineage_summary", "escape_report"],
+  "properties": {
+    "status": {"enum": ["done", "blocked", "needs_planner", "needs_user"]},
+    "mode": {"type": "string"},
+    "scripts_run": {"type": "array"},
+    "artifacts": {"type": "array"},
+    "data_health_path": {"type": "string"},
+    "figures_reviewed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "conclusion", "issues_fixed"],
+        "properties": {
+          "path": {"type": "string"},
+          "conclusion": {"type": "string"},
+          "issues_fixed": {"type": "string"}
+        }
+      }
+    },
+    "lineage_summary": {"type": "string"},
+    "escape_report": {
+      "type": "object",
+      "properties": {
+        "reason": {"type": "string"},
+        "evidence": {"type": "string"},
+        "root_cause": {"type": "string"},
+        "options": {"type": "array"}
+      }
+    }
+  }
+}

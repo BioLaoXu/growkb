@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "bio-reviewer output contract: Mode A (verdict) / Mode B (critic), raw wrapper tolerated",
+  "type": "object",
+  "properties": {
+    "mode": {"type": "string"},
+    "verdict": {"enum": ["pass", "block"]},
+    "block_category": {"enum": ["none", "recipe_premise_mismatch", "method_failed", "coding_bug", "visual_issue", "env_oom", "other"]},
+    "round": {"type": "number"},
+    "scripts_sha256": {"type": "string"},
+    "raw": {"type": "object"},
+    "blocking": {"type": "array"},
+    "nits": {"type": "array"},
+    "lineage_check": {},
+    "scientific_sanity_check": {},
+    "visual_assets_checked": {"type": "array"},
+    "visual_check": {},
+    "code_norm_check": {},
+    "scientific_critique": {
+      "type": "object",
+      "required": ["hypothesis", "alternative", "falsify", "residual_risk"]
+    },
+    "uncertainties": {"type": "array"},
+    "summary": {"type": "string"},
+    "approved": {"type": "boolean"},
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["type", "severity", "location", "fix"]
+      }
+    },
+    "priority_fixes": {"type": "array"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"mode": {"const": "B"}}, "required": ["mode"]},
+      "then": {"required": ["mode", "approved", "issues"]}
+    },
+    {
+      "if": {"properties": {"mode": {"enum": ["A", "B"]}}, "required": ["mode"], "not": {"properties": {"mode": {"const": "B"}}, "required": ["mode"]}},
+      "then": {"required": ["verdict", "block_category", "round", "scripts_sha256",
+                            "scientific_critique", "visual_assets_checked", "visual_check",
+                            "code_norm_check", "lineage_check", "scientific_sanity_check",
+                            "blocking", "nits", "uncertainties", "summary"]}
+    },
+    {
+      "if": {"not": {"required": ["mode"]}},
+      "then": {"required": ["verdict", "block_category", "round", "scripts_sha256",
+                            "scientific_critique", "visual_assets_checked", "visual_check",
+                            "code_norm_check", "lineage_check", "scientific_sanity_check",
+                            "blocking", "nits", "uncertainties", "summary"]}
+    }
+  ]
+}

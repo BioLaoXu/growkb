@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "bio-planner output contract (.ws_state/out/bio-planner.json), Mode A/B conditional",
+  "type": "object",
+  "required": ["status", "mode", "deliverables_mode"],
+  "properties": {
+    "status": {"enum": ["done", "blocked"]},
+    "mode": {"enum": ["A", "B"]},
+    "deliverables_mode": {"type": "string"},
+    "contract_path": {"type": "string"},
+    "plan_path": {"type": "string"},
+    "based_on_recipe": {"type": ["string", "null"]},
+    "applied_memories": {"type": "array"},
+    "midwork_gates": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["metric", "threshold", "action"],
+        "properties": {
+          "metric": {"type": "string"},
+          "threshold": {},
+          "action": {"type": "string"}
+        }
+      }
+    },
+    "client_deliverables": {"type": "array"},
+    "open_questions": {"type": "array"},
+    "alignment_tier": {"enum": ["aligned", "partial_or_conflict", "negative_or_anomalous"]},
+    "three_layer_attribution": {
+      "type": "object",
+      "required": ["technical_sample", "stats_integration", "biological_mechanism"]
+    },
+    "next_step_cards": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "required": ["target_critique", "concrete_change", "pass_falsify_criteria", "cost_and_stat_risk"]
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"mode": {"const": "A"}}, "required": ["mode"]},
+      "then": {"required": ["contract_path", "plan_path", "based_on_recipe",
+                            "applied_memories", "midwork_gates",
+                            "client_deliverables", "open_questions"]}
+    },
+    {
+      "if": {"properties": {"mode": {"const": "B"}}, "required": ["mode"]},
+      "then": {"required": ["alignment_tier", "three_layer_attribution", "next_step_cards"]}
+    }
+  ]
+}

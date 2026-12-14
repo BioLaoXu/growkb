@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "bio-scout output contract (.ws_state/out/bio-scout.json)",
+  "type": "object",
+  "required": ["status", "modalities", "files", "pairing", "scales", "bridges", "precedents", "unverified"],
+  "properties": {
+    "status": {"enum": ["done", "blocked"]},
+    "modalities": {"type": "array", "items": {"type": "string"}},
+    "files": {"type": "array"},
+    "pairing": {"type": "object"},
+    "scales": {"type": "object"},
+    "bridges": {"type": "array"},
+    "precedents": {"type": "array"},
+    "unverified": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "reason"],
+        "properties": {"path": {"type": "string"}, "reason": {"type": "string"}}
+      }
+    }
+  }
+}

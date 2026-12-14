@@ -33,8 +33,10 @@ model 字段两种形态（向后兼容）：
 """
 import argparse
 import datetime
+import hashlib
 import json
 import os
+import re
 import sys
 
 try:
@@ -132,11 +134,25 @@ def render_frontmatter(role, cfg, state):
     return "\n".join(lines)
 
 
+PARTIAL_RE = re.compile(r"\{\{>\s*([A-Za-z0-9_\-]+)\s*\}\}")
+PARTIALS_DIR = os.path.join(TMPL_DIR, "_partials")
+
+
+def _load_partial(name):
+    p = os.path.join(PARTIALS_DIR, "%s.md" % name)
+    if not os.path.isfile(p):
+        raise SystemExit("[config-error] 缺少共享片段：%s" % p)
+    return open(p, encoding="utf-8").read().strip()
+
+
 def load_body(role):
     path = os.path.join(TMPL_DIR, "%s.md.tmpl" % role)
     if not os.path.isfile(path):
         raise SystemExit("[config-error] 缺少模板：%s" % path)
-    return open(path, encoding="utf-8").read().strip() + "\n"
+    body = open(path, encoding="utf-8").read().strip()
+    # FIX-P1-08：{{> partial}} 展开（未替换残留由 --check 的 {{ 检查兜底防断链）
+    body = PARTIAL_RE.sub(lambda m: _load_partial(m.group(1)), body)
+    return body + "\n"
 
 
 def target_dir(scope):
@@ -169,20 +185,56 @@ def render_all(roles, state, tdir):
     return out
 
 
-def write_targets(plan, roles, state, tdir):
+def _tampered(state, role, target, content):
+    """FIX-P1-08 防手改：磁盘内容既不等于本次拟写入内容、也不等于上次
+    rendered_sha256 → 判定渲染产物被手改（正常改 .tmpl/切模型时磁盘哈希
+    与上次一致，无需 --force 直接更新）。无基线（首次接管）不强判。"""
+    if not os.path.isfile(target) or content is None:
+        return False
+    try:
+        with open(target, encoding="utf-8") as fh:
+            disk = fh.read()
+    except Exception:
+        return True
+    if disk == content:
+        return False
+    prev_sha = (state.get("rendered_sha256") or {}).get(role)
+    if not prev_sha:
+        return False
+    disk_sha = hashlib.sha256(disk.encode("utf-8")).hexdigest()
+    return disk_sha != prev_sha
+
+
+def write_targets(plan, roles, state, tdir, force=False):
     os.makedirs(tdir, exist_ok=True)
+    refused, wrote = [], False
     for role, cfg, target, content, act in plan:
         if act == "remove":
             os.remove(target)
             print("[removed] %s" % target)
-        elif act in ("create", "update"):
-            with open(target, "w", encoding="utf-8") as fh:
-                fh.write(content)
-            print("[%s] %s" % (act, target))
+            wrote = True
+            continue
+        if act not in ("create", "update"):
+            continue
+        if _tampered(state, role, target, content) and not force:
+            refused.append(
+                "%s: 渲染产物被手改（磁盘内容与上次 rendered_sha256 均不一致）——"
+                "请把修改合并回 .tmpl/agents.config.yaml 后重跑 sync；确要覆盖加 --force"
+                % target)
+            continue
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        state.setdefault("rendered_sha256", {})[role] = hashlib.sha256(
+            content.encode("utf-8")).hexdigest()
+        print("[%s]%s %s" % (act, " (--force)" if force else "", target))
+        wrote = True
+    if wrote:
+        save_state(state)
+    return refused
 
 
 def check_status(plan, state, roles):
-    """--check：渲染漂移 + 候选状态 + 巡检新鲜度。返回问题列表。"""
+    """--check：渲染漂移 + 防手改 + 候选状态 + 巡检新鲜度。返回问题列表。"""
     problems = []
     for role, cfg, target, content, act in plan:
         if act == "update":
@@ -192,8 +244,11 @@ def check_status(plan, state, roles):
         elif act == "remove":
             # v3.7 修复（BUG-6.6）：--check 漏检 enabled:false 残留 .md
             problems.append("%s: 角色已禁用但残留旧 .md（需重跑 sync 清理）" % target)
+        if content and act == "update" and _tampered(state, role, target, content):
+            problems.append("%s: 渲染产物被手改（合并回 .tmpl/agents.config.yaml，或加 --force）"
+                            % target)
         if content and "{{" in content and "}}" in content:
-            problems.append("%s: 存在未替换占位符" % target)
+            problems.append("%s: 存在未替换占位符（partial 断链）" % target)
     print("== 候选模型状态 ==")
     chk = state.get("model_check") or {}
     checked_at = chk.get("checked_at")
@@ -241,7 +296,9 @@ def cmd_model_failed(args, roles, state, tdir):
         print("%s 激活模型: %s -> %s" % (role, cands[p], cands[p + 1]))
     if rc == 0:
         save_state(state)
-        write_targets(render_all(roles, state, tdir), roles, state, tdir)
+        refused = write_targets(render_all(roles, state, tdir), roles, state, tdir,
+                                force=args.force)
+        rc = 1 if refused else 0
     return rc
 
 
@@ -256,8 +313,9 @@ def cmd_model_reset(args, roles, state, tdir):
         state.setdefault("pointers", {})[role] = 0
         print("%s 指针归零: [%d] %s -> [0] %s" % (role, old, cands[old], cands[0]))
     save_state(state)
-    write_targets(render_all(roles, state, tdir), roles, state, tdir)
-    return 0
+    refused = write_targets(render_all(roles, state, tdir), roles, state, tdir,
+                            force=args.force)
+    return 1 if refused else 0
 
 
 def cmd_record_check(args, roles, state, tdir):
@@ -281,8 +339,9 @@ def cmd_record_check(args, roles, state, tdir):
     print("巡检结果已落盘: available=%d missing=%d" % (len(avail), len(missing)))
     if missing:
         print("[WARN] 不可用模型（请人工重新配置候选清单）: %s" % ", ".join(missing))
-    write_targets(render_all(roles, state, tdir), roles, state, tdir)
-    return 0
+    refused = write_targets(render_all(roles, state, tdir), roles, state, tdir,
+                            force=args.force)
+    return 1 if refused else 0
 
 
 def main():
@@ -296,6 +355,8 @@ def main():
                     help="角色指针归零回首选")
     ap.add_argument("--record-check", metavar="JSON|@file",
                     help="落盘主控巡检结果 {available:[],missing:[],source}")
+    ap.add_argument("--force", action="store_true",
+                    help="渲染产物被手改时强制覆盖（修改须先合并回 .tmpl）")
     args = ap.parse_args()
 
     data, roles = load_config()
@@ -321,8 +382,10 @@ def main():
                 print("[%s] %s" % (act, target))
         return 0
 
-    write_targets(plan, roles, state, tdir)
-    return 0
+    refused = write_targets(plan, roles, state, tdir, force=args.force)
+    for msg in refused:
+        print("[refused] %s" % msg)
+    return 1 if refused else 0
 
 
 if __name__ == "__main__":
