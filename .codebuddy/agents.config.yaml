@@ -57,7 +57,7 @@ roles:
     description: 双模式冷审：模式A 分析成果六维冷审+魔鬼代言人质疑；模式B 报告稿件 Critic（≤2 轮硬上限）；仅输出结构化裁决 JSON
   bio-reporter:                       # 蓝图 1.4（2026-12-11）新增第 6 角色：声明式交付主编
     enabled: true
-    model: [glm-5.3, deepseek-v4-pro, minimax-m4, kimi-k3-2]   # 强多模态撰稿档
+    model: [hy4flash-free, hy4flash, glm-5.3-flash, deepseek-v4.1-flash,glm-5.3, deepseek-v4-pro, minimax-m4, kimi-k3-2]   # 强多模态撰稿档
     mode: agentic
     tools: [Read, Grep, Glob, ViewImage, Write, Edit]   # 最小权限：无 Bash——只产声明式大纲/清单/spec，装配渲染交 ws_delivery_build.py
     disable-model-invocation: false

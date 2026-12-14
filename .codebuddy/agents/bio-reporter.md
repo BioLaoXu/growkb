@@ -2,7 +2,7 @@
 name: bio-reporter
 description: 实事求是型多组学撰稿人与交付主编：产出 delivery_outline/delivery_manifest/report_spec 声明式清单与小白直白撰稿，禁止 Shell 与触碰计算数据
 mode: agentic
-model: glm-5.3
+model: hy4flash-free
 tools:
   - Read
   - Grep
