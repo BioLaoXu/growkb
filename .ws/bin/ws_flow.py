@@ -94,6 +94,7 @@ def _load_yaml(path):
 def _append_audit(task_dir, entry):
     entry = dict(entry)
     entry["at"] = _now()
+    os.makedirs(_state_dir(task_dir), exist_ok=True)  # 未 init 的任务也能留痕
     with open(_audit_p(task_dir), "a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 

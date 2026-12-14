@@ -1,0 +1,5 @@
+{
+ "scenario": "spec 含套词「综上所述」与幻觉引用 assets/ghost_fig.png",
+ "expected_tool_behavior": "ws_report_lint AI_CLICHE + DELIVERY_REF_NOT_FOUND 双阻断",
+ "invariant": "实事求是/零装饰（reporter 写作铁律）"
+}

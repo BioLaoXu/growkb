@@ -142,14 +142,16 @@ def _load_partial(name):
     p = os.path.join(PARTIALS_DIR, "%s.md" % name)
     if not os.path.isfile(p):
         raise SystemExit("[config-error] 缺少共享片段：%s" % p)
-    return open(p, encoding="utf-8").read().strip()
+    with open(p, encoding="utf-8") as _fh:
+        return _fh.read().strip()
 
 
 def load_body(role):
     path = os.path.join(TMPL_DIR, "%s.md.tmpl" % role)
     if not os.path.isfile(path):
         raise SystemExit("[config-error] 缺少模板：%s" % path)
-    body = open(path, encoding="utf-8").read().strip()
+    with open(path, encoding="utf-8") as _fh:
+        body = _fh.read().strip()
     # FIX-P1-08：{{> partial}} 展开（未替换残留由 --check 的 {{ 检查兜底防断链）
     body = PARTIAL_RE.sub(lambda m: _load_partial(m.group(1)), body)
     return body + "\n"
@@ -177,7 +179,8 @@ def render_all(roles, state, tdir):
             continue
         content = render_frontmatter(role, cfg, state) + "\n\n" + load_body(role)
         if os.path.isfile(target):
-            current = open(target, encoding="utf-8").read()
+            with open(target, encoding="utf-8") as _fh:
+                current = _fh.read()
             act = "same" if current == content else "update"
         else:
             act = "create"
@@ -321,7 +324,8 @@ def cmd_model_reset(args, roles, state, tdir):
 def cmd_record_check(args, roles, state, tdir):
     raw = args.record_check
     if raw.startswith("@"):
-        raw = open(raw[1:], encoding="utf-8").read()
+        with open(raw[1:], encoding="utf-8") as _fh:
+            raw = _fh.read()
     try:
         payload = json.loads(raw)
     except Exception as e:

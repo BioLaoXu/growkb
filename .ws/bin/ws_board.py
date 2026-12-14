@@ -571,6 +571,54 @@ class Handler(SimpleHTTPRequestHandler):
             else:
                 md = '# 帮助文档缺失'
             return self._json({'html': md2html(md)})
+        if path == '/api/report-preview':
+            # FIX-P2-01：报告预览路由——优先 delivery/report.html，回落 results/report.html
+            from urllib.parse import urlparse, parse_qs
+            qs = parse_qs(urlparse(self.path).query)
+            task = self._resolve_task((qs.get('task') or [''])[0])
+            if task is None:
+                return self._json({'ok': False, 'error': '任务目录非法或不存在'}, 400)
+            for sub in ('delivery', 'results'):
+                cand = os.path.join(task, sub, 'report.html')
+                if os.path.isfile(cand) and os.path.getsize(cand) > 0:
+                    with open(cand, 'rb') as fh:
+                        body = fh.read()
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/html; charset=utf-8')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.send_header('X-Report-View', sub + '/report.html')
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+            return self._json({'ok': False, 'error': {
+                'message': 'delivery/report.html 与 results/report.html 均不存在',
+                'retriable': False,
+                'next_steps': ['先由 bio-reporter 产出声明式清单并跑 ws_delivery_build.py']}}, 404)
+        if path == '/api/report-status':
+            # FIX-P2-01：前端按钮状态——报告视图存在性 + 大纲批准状态
+            from urllib.parse import urlparse, parse_qs
+            qs = parse_qs(urlparse(self.path).query)
+            task = self._resolve_task((qs.get('task') or [''])[0])
+            if task is None:
+                return self._json({'ok': False, 'error': '任务目录非法或不存在'}, 400)
+            def _has(rel):
+                fp = os.path.join(task, rel)
+                return os.path.isfile(fp) and os.path.getsize(fp) > 0
+            outline = os.path.join(task, 'delivery_outline.yaml')
+            outline_approved = None
+            if os.path.isfile(outline):
+                try:
+                    with open(outline, encoding='utf-8') as fh:
+                        import yaml as _y
+                        ol = _y.safe_load(fh) or {}
+                    outline_approved = ol.get('approved') is True
+                except Exception:
+                    outline_approved = None
+            return self._json({'ok': True,
+                               'delivery_report': _has('delivery/report.html'),
+                               'results_report': _has('results/report.html'),
+                               'outline_exists': os.path.isfile(outline),
+                               'outline_approved': outline_approved})
         if path == '/':
             self.path = '/.ws/board/index.html'
         return SimpleHTTPRequestHandler.do_GET(self)
@@ -583,6 +631,7 @@ class Handler(SimpleHTTPRequestHandler):
                  '/api/trash/restore':self.api_trash_restore,
                  '/api/trash/purge':self.api_trash_purge,
                  '/api/unhalt':self.api_unhalt,
+                 '/api/approve-outline':self.api_approve_outline,
                  '/api/session/bind':self.api_session_bind}
         fn = table.get(path)
         if not fn: return self._json({'ok':False,'error':'未知接口 '+path},404)
@@ -618,6 +667,48 @@ class Handler(SimpleHTTPRequestHandler):
 
     EDITABLE = ('status','request','notes','species','sample_batch')
     STATUS = ('planned','wip','blocked','done','delivered')
+
+    def _resolve_task(self, rel):
+        """FIX-P2-01：任务相对路径安全解析——realpath 必须落在 ROOT 之下。"""
+        root = os.path.realpath(ROOT)
+        task = os.path.realpath(os.path.join(ROOT, str(rel or '')))
+        if not task.startswith(root + os.sep) or not os.path.isdir(task):
+            return None
+        return task
+
+    def api_approve_outline(self, b):
+        """FIX-P2-01 / FIX-P1-06：看板直览批准 delivery_outline.yaml（Option A --by board）。
+        状态机逻辑零重复：子进程调 ws_flow.py approve-outline，含 strict 契约判定
+        与 flow.json await_outline_approve → report_draft 自动推进。"""
+        rel = str(b.get('task') or '')
+        task = self._resolve_task(rel)
+        if task is None:
+            return {'ok': False, 'error': '任务目录非法或不存在'}
+        note = str(b.get('note') or '')[:200]
+        cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                'ws_flow.py'), 'approve-outline', '--task-dir', task,
+                '--by', 'board']
+        if note:
+            cmd += ['--note', note]
+        try:
+            proc = subprocess.run(cmd, text=True, capture_output=True, timeout=30)
+        except Exception as e:
+            return {'ok': False, 'error': 'ws_flow.py 调用失败: %s' % e}
+        try:
+            out = json.loads(proc.stdout or '{}')
+        except Exception:
+            out = {'ok': False, 'error': (proc.stderr or 'ws_flow 输出不可解析')[-300:]}
+        if proc.returncode != 0 and out.get('ok') is not False:
+            out = {'ok': False, 'error': (proc.stderr or proc.stdout or '未知失败')[-300:]}
+        if out.get('ok'):
+            try:
+                with open(BOARD_LOG, 'a', encoding='utf-8') as fh:
+                    fh.write('%s [approve-outline] task=%s by=board note=%s\n'
+                             % (datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                                rel, note))
+            except Exception:
+                pass
+        return out
 
     def api_session_detail(self, sid):
         """GET /api/session/<id>：流式解析旧会话 → 对话轮次 + resume_prompt。

@@ -125,7 +125,8 @@ def lint_task(task_dir, delivery_root=None):
     for f, tag in ((spec_p, "report_spec.yaml"), (html_p, "delivery/report.html"),
                    (md_p, "report.md")):
         if os.path.isfile(f):
-            text = open(f, encoding="utf-8", errors="replace").read()
+            with open(f, encoding="utf-8", errors="replace") as _fh:
+                text = _fh.read()
             for m in ABS_PATH_RE.finditer(text):
                 errors.append("DELIVERY_ABS_PATH_LEAK[%s:L%d] 服务器绝对路径: %s"
                               % (tag, _line_of(text, m.start()), m.group(0)))
@@ -260,7 +261,8 @@ def lint_task(task_dir, delivery_root=None):
     for f, tag in ((spec_p, "report_spec.yaml"), (html_p, "delivery/report.html"),
                    (md_p, "report.md")):
         if os.path.isfile(f):
-            text = open(f, encoding="utf-8", errors="replace").read()
+            with open(f, encoding="utf-8", errors="replace") as _fh:
+                text = _fh.read()
             if f == html_p:
                 text = _visible_text(text)  # 内嵌 JS/style 非可见文本，不参与扫描
             for m in EMOJI_RE.finditer(text):
@@ -271,7 +273,8 @@ def lint_task(task_dir, delivery_root=None):
     for f, tag in ((spec_p, "report_spec.yaml"), (html_p, "delivery/report.html"),
                    (md_p, "report.md")):
         if os.path.isfile(f):
-            text = open(f, encoding="utf-8", errors="replace").read()
+            with open(f, encoding="utf-8", errors="replace") as _fh:
+                text = _fh.read()
             if f == html_p:
                 text = _visible_text(text)  # 内嵌 JS/style 非可见文本，不参与扫描
             for rgx in CLICHE_ERROR_RES:
@@ -288,7 +291,8 @@ def lint_task(task_dir, delivery_root=None):
     for f, tag in ((spec_p, "report_spec.yaml"), (html_p, "delivery/report.html"),
                    (md_p, "report.md")):
         if os.path.isfile(f):
-            text = open(f, encoding="utf-8", errors="replace").read()
+            with open(f, encoding="utf-8", errors="replace") as _fh:
+                text = _fh.read()
             if f == html_p:
                 text = _visible_text(text)  # 内嵌 JS/style 非可见文本，不参与扫描
             for rgx in METAPHOR_RES:

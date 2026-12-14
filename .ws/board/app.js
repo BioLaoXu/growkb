@@ -112,6 +112,8 @@ function render(){
         ${planned ? `<button class="danger" data-act="del" data-task="${esc(t.rel_path)}">删除</button>`:''}
         ${(t.status==='done'||t.status==='wip')?`<button data-act="deliver" data-task="${esc(t.rel_path)}">打包+交付</button>`:''}
         ${t.halted?`<button class="danger" data-act="unhalt" data-task="${esc(t.rel_path)}">解锁</button>`:''}
+        ${t.status!=='planned'?`<button data-act="previewReport" data-task="${esc(t.rel_path)}" title="delivery/ 优先，results/ 回落">报告</button>`:''}
+        ${t.status==='wip'?`<button data-act="approveOutline" data-task="${esc(t.rel_path)}" title="Option A：--by board 记入审计流">批大纲</button>`:''}
       </td>
       <td><b class="path" title="${esc(absPath(t))}（点击复制）" onclick="copyTaskPath('${esc(t.task_id)}')">${esc(t.task_id)}</b></td>
       <td>${t.product||'—'}</td>
@@ -337,6 +339,14 @@ document.querySelector('#tasks tbody').addEventListener('click', e => {
   }
   if (act === 'unhalt'){   // P2：熔断一键解锁——二次点击确认；后端唯一动作 ws_loop_guard.py reset
     armConfirm(btn, '确认解锁?', () => post('/api/unhalt', {task, confirm:'UNHALT'}));
+    return;
+  }
+  if (act === 'previewReport'){   // FIX-P2-01：报告预览（delivery/ 优先，results/ 回落）
+    window.open('/api/report-preview?task=' + encodeURIComponent(task), '_blank');
+    return;
+  }
+  if (act === 'approveOutline'){   // FIX-P2-01：看板直览批准大纲（--by board；strict 契约下合法的 Option A）
+    armConfirm(btn, '确认批准交付大纲?', () => post('/api/approve-outline', {task}));
     return;
   }
   const fn = {receipt, editStatus, editField, deliver}[act];

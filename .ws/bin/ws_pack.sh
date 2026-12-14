@@ -23,6 +23,16 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_lib.sh"
 
 task_rel=""; proj_rel=""; batches=""; fmt="${WS_PACK_FORMAT:-tar.gz}"; outdir=""; include_scripts=0
 
+# FIX-P2-03：--include-scripts 长参数（等效 -S），先于 getopts 摘除
+_pack_args=()
+for _a in "$@"; do
+  case "$_a" in
+    --include-scripts) include_scripts=1 ;;
+    *) _pack_args+=("$_a") ;;
+  esac
+done
+set -- "${_pack_args[@]}"
+
 while getopts ":T:P:b:f:o:Sh" opt; do
   case "$opt" in
     T) task_rel="$OPTARG" ;;
@@ -123,6 +133,11 @@ for t in "${tasks[@]}"; do
   if [[ ${#tasks[@]} -eq 1 ]]; then prefix="$stage"; else prefix="$stage/$tname"; fi
   if [[ -d "$t/delivery" ]]; then
     # 蓝图 2.1 stage 5：delivery/ 为包根；-S 时显式另附 scripts/ 源码
+    # BUG-S5-01：_find_targets 必须在 while 之前初始化，否则未定义数组展开为空，
+    # find 无路径参数会扫当前工作目录（全仓递归）→ delivery 任务 100% 打包失败
+    # FIX-P2-03：排除隐藏文件；仅 --include-scripts/-S 时追加扫 scripts/
+    _find_targets=("$t/delivery")
+    [[ "$include_scripts" -eq 1 && -d "$t/scripts" ]] && _find_targets+=("$t/scripts")
     while IFS= read -r -d '' f; do
       rel="${f#"$t"/}"
       if [[ "$rel" == delivery/* ]]; then
@@ -135,8 +150,8 @@ for t in "${tasks[@]}"; do
       mkdir -p "$prefix/$(dirname "$dest_rel")"
       cp -p "$f" "$prefix/$dest_rel"
       printf '%s\0' "$rel" >> "$list"
-    done < <(find "$t/delivery" "$t/scripts" -type f \
-        ! -name '*.tar.gz' ! -name '*.zip' -print0 2>/dev/null)
+    done < <(find "${_find_targets[@]}" -type f \
+        ! -name '.*' ! -name '*.tar.gz' ! -name '*.zip' -print0 2>/dev/null)
   else
     # 向后兼容：历史无 delivery/ 任务按原有排除清单打包
     # v1.1（CHK-4）：补排三份声明式文件

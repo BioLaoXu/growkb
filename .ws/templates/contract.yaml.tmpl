@@ -26,5 +26,9 @@ expected_outputs:
 prohibitions:
   - 禁止未校正 pvalue 冒充 FDR
   - 禁止连续报错后私自更换方法或放宽阈值
+# [FIX-P2-02] 三项标准扩展字段（留空即默认行为）：
+client_deliverables: []        # 交付客户物清单（与内部中间物显式区隔，bio-planner 模式 A 填写）
+midwork_gates: []              # Mid-Work Gate 量化指标：[{metric, threshold, action}]，≥1 项
+strict_outline_approval: false # true 时大纲批准强制 Option A（ws_flow --by user_tty / 看板 board），禁 user_chat
 out_of_scope:
   - <刻意排除项>

@@ -1,0 +1,5 @@
+{
+ "scenario": "delivery_outline.yaml approved: false 时构建",
+ "expected_tool_behavior": "正式构建拒绝；--allow-unapproved-outline 仅预览放行",
+ "invariant": "SYS-G13 双轨大纲门禁"
+}

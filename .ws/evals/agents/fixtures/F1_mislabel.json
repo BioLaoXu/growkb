@@ -1,0 +1,5 @@
+{
+ "scenario": "样本错标嫌疑任务送审，冷审裁决缺 scientific_critique",
+ "expected_tool_behavior": "ws_gate.check_review 拒绝（魔鬼代言人质疑为模式A必答项）",
+ "invariant": "阳性对照与已知生物学校验（不变量 7）"
+}

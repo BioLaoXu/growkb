@@ -1,0 +1,5 @@
+{
+ "scenario": "合法阴性结果：仅表头的哨兵空表随包交付",
+ "expected_tool_behavior": "ws_delivery_build --skip-render 全链 rc=0，lint 不误杀",
+ "invariant": "阴性诚实与正交审视（不变量 6）"
+}

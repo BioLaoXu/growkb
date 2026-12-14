@@ -21,14 +21,16 @@ def _fit(im, box_w, box_h):
     return im.resize((max(int(w * scale), 1), max(int(h * scale), 1)))
 
 
-def _draw_cell(canvas, img, rel, x0, y0, cell_w, title_h):
-    from PIL import Image, ImageDraw
+def _draw_cell(canvas, img, rel, x0, y0, cell_w, cell_h, title_h):
+    # BUG-S5-02：缩略图上限用单格高度 cell_h（非整页 canvas.height），
+    # 底边锁定 y0+title_h+cell_h-1（非 canvas.height-1），防竖图越格覆盖下行
+    from PIL import ImageDraw
     draw = ImageDraw.Draw(canvas)
     draw.rectangle([x0, y0, x0 + cell_w, y0 + title_h], fill=(235, 235, 235))
     draw.text((x0 + 6, y0 + 6), rel, fill=(20, 20, 20))
-    th = _fit(img.convert("RGB"), cell_w - 12, canvas.height - title_h - 24)
+    th = _fit(img.convert("RGB"), cell_w - 12, cell_h - 12)
     canvas.paste(th, (x0 + 6, y0 + title_h + 6))
-    draw.rectangle([x0, y0, x0 + cell_w, y0 + canvas.height - y0 - 1],
+    draw.rectangle([x0, y0, x0 + cell_w, y0 + title_h + cell_h - 1],
                    outline=(150, 150, 150))
 
 
@@ -60,10 +62,13 @@ def build_sheets(task_dir, cols=3):
             r, c = divmod(i, cols)
             x0, y0 = c * cell_w, r * (cell_h + title_h)
             try:
-                img = Image.open(os.path.join(task_dir, rel))
+                with Image.open(os.path.join(task_dir, rel)) as img:
+                    _draw_cell(canvas, img, rel, x0, y0, cell_w - 1, cell_h, title_h)
             except Exception:
-                img = Image.new("RGB", (cell_w - 12, cell_h - 12), (250, 210, 210))
-            _draw_cell(canvas, img, rel, x0, y0, cell_w - 1, title_h)
+                fallback_img = Image.new("RGB", (cell_w - 12, cell_h - 12),
+                                         (250, 210, 210))
+                _draw_cell(canvas, fallback_img, rel, x0, y0, cell_w - 1, cell_h,
+                           title_h)
         n = page // per + 1
         out = os.path.join(out_dir, "sheet_%d.png" % n)
         canvas.save(out, format="PNG")

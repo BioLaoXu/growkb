@@ -177,7 +177,7 @@ def build(task_dir, skip_lint=False, skip_render=False, standalone=False,
             if not allow_unapproved_outline:
                 _fail("delivery_outline.yaml 未批准（顶层 approved: true 缺失）——"
                       "交 bio-reporter 出稿前须走 ws_flow.py approve-outline "
-                      "（Option B user_chat）或 strict 契约下 ws_gate.py approve-outline / "
+                      "--by user_tty（Option B user_chat），或 strict 契约下走 "
                       "看板 --by board（Option A）；--allow-unapproved-outline 仅限预览")
             sys.stderr.write("[ws_delivery_build] WARN: 大纲未批准，本次为预览构建"
                              "（不得作正式交付）\n")
@@ -276,6 +276,7 @@ lib_local <- file.path(pkg, "library")
 if (dir.exists(lib_local)) .libPaths(c(lib_local, .libPaths()))
 imps <- strsplit(as.character(read.dcf(file.path(pkg, "DESCRIPTION"), "Imports")), ",")[[1]]
 imps <- trimws(imps); imps <- imps[nzchar(imps)]
+imps <- sub("\\s*\\(.*$", "", imps)   # FIX-P2-04：剥离版本括号（如 "ggplot2 (>= 3.4)"）
 for (p in imps) try(suppressPackageStartupMessages(suppressWarnings(
     library(p, character.only=TRUE))), silent=TRUE)
 ok <- requireNamespace("reporter", quietly=TRUE)
@@ -302,7 +303,8 @@ if (!ok) {
                 shutil.move(cand2, cand)
             else:
                 _fail("渲染产物 delivery/report.html 未生成")
-        html = open(cand, encoding="utf-8", errors="replace").read()
+        with open(cand, encoding="utf-8", errors="replace") as _fh:
+            html = _fh.read()
         for marker in ("rp-style-sci_v1", "rp-engine-lite"):
             if marker not in html:
                 _fail("report.html 缺统一版式标记 %s（SYS-G8）" % marker)

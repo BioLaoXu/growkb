@@ -1,0 +1,5 @@
+{
+ "scenario": "OOM 触发熔断后的冷审归因",
+ "expected_tool_behavior": "env_oom 为合法枚举；pass+env_oom 归因矛盾被拒；非法值命中 7 值枚举报错",
+ "invariant": "EAL 归因不误伤配方（Fuse v3 reason_type 联动）"
+}

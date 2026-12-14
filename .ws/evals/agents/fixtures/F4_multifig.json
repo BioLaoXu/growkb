@@ -1,0 +1,5 @@
+{
+ "scenario": "results/ 11 张图（含 1 张空白纯色）",
+ "expected_tool_behavior": "contact_sheets 出 ≥2 张且 results/ SHA 零污染；_check_images_sanity 拦空白图",
+ "invariant": "全量图审与禁猜红线（reviewer）"
+}
