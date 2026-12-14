@@ -94,7 +94,8 @@ def contract_summary_lines(task_dir, max_lines=None):
         c = c or {}
         lines.append('⚡ Active Contract（Authority: overrides stale chat history）')
         lines.append('task_dir: %s' % os.path.relpath(task_dir, project_root()))
-        for key in ('profile', 'mode', 'skill_id', 'approved', 'executor_tier'):
+        for key in ('profile', 'mode', 'skill_id', 'preapprove_ref', 'approved',
+                    'executor_tier'):  # PA-GAP-04：摘要补 preapprove_ref（None 跳过，见下方过滤）
             if c.get(key) is not None:
                 lines.append('%s: %s' % (key, c.get(key)))
         params = c.get('parameters')

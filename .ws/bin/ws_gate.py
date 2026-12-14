@@ -143,15 +143,16 @@ def check_meta(task_dir):
     return True, "meta ok"
 
 
-def _preapprove_ledger_path():
-    return os.path.join(WS_ROOT, ".ws", "preapprove.yaml")
+def _preapprove_ledger_path(ws_root=None):
+    return os.path.join(ws_root or WS_ROOT, ".ws", "preapprove.yaml")
 
 
-def _load_preapprove_ledger():
+def _load_preapprove_ledger(ws_root=None):
     """加载预授权台账（用户所有，此处纯只读）。返回 (dict, None) 或 (None, 错误消息)。"""
-    p = _preapprove_ledger_path()
+    root = ws_root or WS_ROOT
+    p = _preapprove_ledger_path(root)
     if not os.path.isfile(p):
-        return None, "预授权台账 %s 不存在（须由用户创建/维护）" % os.path.relpath(p, WS_ROOT)
+        return None, "预授权台账 %s 不存在（须由用户创建/维护）" % os.path.relpath(p, root)
     try:
         import yaml
         with open(p, encoding="utf-8") as fh:
@@ -166,9 +167,9 @@ def _load_preapprove_ledger():
     return data, None
 
 
-def _preapprove_usage_count(entry_id):
+def _preapprove_usage_count(entry_id, ws_root=None):
     """统计台账条目已预授权的不同任务数（usage 记录由 gate 写入 .ws/preapprove_usage.jsonl）。"""
-    p = os.path.join(WS_ROOT, ".ws", "preapprove_usage.jsonl")
+    p = os.path.join(ws_root or WS_ROOT, ".ws", "preapprove_usage.jsonl")
     seen = set()
     try:
         with open(p, encoding="utf-8") as fh:
@@ -189,9 +190,9 @@ def _preapprove_usage_count(entry_id):
     return seen
 
 
-def _record_preapprove_usage(entry_id, task_id, contract_sha256):
+def _record_preapprove_usage(entry_id, task_id, contract_sha256, ws_root=None):
     """追加预授权使用记录（fail-open：写失败不阻断门禁，仅 stderr）。"""
-    p = os.path.join(WS_ROOT, ".ws", "preapprove_usage.jsonl")
+    p = os.path.join(ws_root or WS_ROOT, ".ws", "preapprove_usage.jsonl")
     rec = {"entry_id": entry_id, "task_id": task_id,
            "contract_sha256": contract_sha256,
            "at": datetime.datetime.now().isoformat(timespec="seconds")}
@@ -210,9 +211,47 @@ def _record_preapprove_usage(entry_id, task_id, contract_sha256):
         sys.stderr.write("[ws_gate] preapprove usage append fail-open: %s\n" % e)
 
 
-def _check_preapprove(task_dir, contract, cpath, ref, st):
-    """EAL 选项 B：预授权台账匹配分支。命中 → 写独立预授权回执并放行；未命中 → 明确原因（回落 approve）。"""
-    ledger, err = _load_preapprove_ledger()
+def _is_same_or_below(path, root):
+    p = os.path.realpath(path)
+    r = os.path.realpath(root)
+    return p == r or p.startswith(r + os.sep)
+
+
+def _resolve_safe_ws_root(task_dir, ws_root=None):
+    """解析预授权台账根目录并强制沙箱隔离（VER-01 安全守卫）。
+    - 未指定外部 root 或与真实 WS_ROOT 同一目录 → 返回 (WS_ROOT, None)；
+    - 指定了外部 ws_root（参数或 WS_GATE_WS_ROOT）→ 仅允许用于完全隔离的沙箱测试，
+      必须同时满足：
+        ① task_dir 不在真实 WS_ROOT 之下（禁止外部台账覆盖真实工作区任务）；
+        ② task_dir 严格位于外部 custom_ws_root 之下（任务归属该沙箱根）；
+        ③ 真实 WS_ROOT 不在 custom_ws_root 之下（禁止传 / 或 /data 等祖先目录作伪根）。
+    """
+    raw_custom = ws_root or os.environ.get("WS_GATE_WS_ROOT") or None
+    real_ws = os.path.realpath(WS_ROOT)
+    if not raw_custom:
+        return WS_ROOT, None
+    real_custom = os.path.realpath(raw_custom)
+    if real_custom == real_ws:
+        return WS_ROOT, None
+    real_task = os.path.realpath(task_dir)
+    if _is_same_or_below(real_task, real_ws) \
+            or not _is_same_or_below(real_task, real_custom) \
+            or _is_same_or_below(real_ws, real_custom):
+        return None, ("安全拦截：禁止为真实工作区任务或越界目录指定外部 "
+                      "ws_root/WS_GATE_WS_ROOT 覆盖预授权台账")
+    return raw_custom, None
+
+
+def _check_preapprove(task_dir, contract, cpath, ref, st,
+                      write_receipt=True, ws_root=None):
+    """EAL 选项 B：预授权台账匹配分支。命中 → 视 write_receipt 决定是否写独立预授权回执；
+    未命中 → 明确原因（回落 approve）。
+    write_receipt=False（只读探测，供 ws_flow next / check-approval --dry-run）：
+    全量校验通过立即返回，绝不新建 .contract_preapproved.json、绝不追加 usage。"""
+    safe_root, root_err = _resolve_safe_ws_root(task_dir, ws_root)
+    if root_err:
+        return False, root_err
+    ledger, err = _load_preapprove_ledger(safe_root)
     if ledger is None:
         return False, "预授权引用 preapprove_ref=%s 校验失败：%s（可改走 ws_gate.py approve）" % (ref, err)
     entry = None
@@ -259,7 +298,7 @@ def _check_preapprove(task_dir, contract, cpath, ref, st):
     max_uses = int(entry.get("max_uses") or 0)
     tid = os.path.basename(task_dir.rstrip(os.sep))
     if max_uses > 0:
-        used = _preapprove_usage_count(ref)
+        used = _preapprove_usage_count(ref, safe_root)
         if tid not in used and len(used) >= max_uses:
             return False, ("预授权条目 %s 已达次数上限（max_uses=%d，已用 %d 个任务）。"
                            "请用户上调/续期或改走逐卡 approve" % (ref, max_uses, len(used)))
@@ -280,48 +319,78 @@ def _check_preapprove(task_dir, contract, cpath, ref, st):
                                "（疑似批准后篡改）。请用户终端执行 ws_gate.py approve --revoke 后重审。")
             return True, ("contract ok（预授权命中：%s，expires=%s；幂等复验不覆写凭据）"
                           % (ref, existing.get("expires_at")))
+    if not write_receipt:
+        return True, ("contract ok（预授权命中：%s，expires=%s；dry-run 只读探测，未落凭据）"
+                      % (ref, exp.isoformat()))
     atomic_write_json(receipt_path, {
         "preapproved": True, "entry_id": ref, "task_id": tid,
         "profile": contract.get("profile"), "mode": contract.get("mode"),
         "expires_at": exp.isoformat(), "contract_sha256": csha,
         "checked_at": datetime.datetime.now().isoformat(timespec="seconds"),
     })
-    _record_preapprove_usage(ref, tid, csha)
+    _record_preapprove_usage(ref, tid, csha, safe_root)
     return True, "contract ok（预授权命中：%s，expires=%s；approved 凭据路径不涉及）" % (ref, exp.isoformat())
 
 
-def check_contract(task_dir, profile):
-    # v3.7 修复（BUG-6.3）：engineering 不再整项跳过——同样校验 approved + 凭据哈希 + 预期产物
+def check_contract_approval(task_dir, write_receipt=True, ws_root=None):
+    """双轨契约授权统一校验（PA-GAP-01/02 修复）：
+    分支 A：approved: true → 必须存在 .contract_approved.json 且 contract_sha256 一致
+            （封死伪 {} 凭据与批准后篡改）；
+    分支 B：approved 非 true → preapprove_ref 命中只读台账（write_receipt=False 时
+            只探测不落凭据；True 时签发 .contract_preapproved.json 触发执行期冻结）。
+    返回 (ok, msg, info)；info = {mode, entry_id, receipt, contract, cpath}。"""
     contract, cpath = load_contract(task_dir)
+    info = {"mode": None, "entry_id": None, "receipt": None,
+            "contract": contract, "cpath": cpath}
+    # VER-01：入口先行边界校验——非空外部 ws_root/WS_GATE_WS_ROOT 时，
+    # 对任何分支（含契约缺失）都第一时间拒绝跨区伪造，再进入常规流程
+    if ws_root or os.environ.get("WS_GATE_WS_ROOT"):
+        _entry_safe, entry_err = _resolve_safe_ws_root(task_dir, ws_root)
+        if entry_err:
+            return False, entry_err, info
     if contract is None:
-        return False, "contract.yaml 不存在（模板 .ws/templates/contract.yaml.tmpl）"
+        return False, "contract.yaml 不存在（模板 .ws/templates/contract.yaml.tmpl）", info
     st = state_dir(task_dir)
-    preapproved_msg = None
-    if contract.get("approved") is not True:
-        # EAL 选项 B 分级预授权：契约登记 preapprove_ref 且台账命中 → 免逐卡 approve；
-        # 台账只读校验（台账本身仅用户可维护），不伪造 approve 凭据，走独立预授权回执。
-        ref = str(contract.get("preapprove_ref") or "").strip()
-        if not ref:
-            return False, ("contract.yaml approved != true（须经用户 ws_gate.py approve 批准；"
-                           "例行类任务可由用户在 .ws/preapprove.yaml 台账登记预授权并在此契约登记 preapprove_ref）")
-        ok_p, msg_p = _check_preapprove(task_dir, contract, cpath, ref, st)
-        if not ok_p:
-            return False, msg_p
-        preapproved_msg = msg_p
-    # R-03（EAL v2）：预授权命中不再提前 return——expected_outputs 非空校验两条路径同等执行
-    if preapproved_msg is None:
+    if contract.get("approved") is True:
         receipt_p = os.path.join(st, ".contract_approved.json")
         if not os.path.isfile(receipt_p):
-            return False, "批准凭据 .ws_state/.contract_approved.json 不存在（须用户终端执行 approve）"
+            return False, ("approved: true 但批准凭据 .ws_state/.contract_approved.json "
+                           "不存在（须用户终端执行 approve，禁止手写凭据）"), info
         try:
             with open(receipt_p, encoding="utf-8") as fh:
                 receipt = json.load(fh)
         except Exception as e:
-            return False, "批准凭据解析失败：%s" % e
-        cur_sha = sha256_file(cpath)
-        if receipt.get("contract_sha256") != cur_sha:
-            return False, ("contract.yaml 哈希与批准凭据不一致（批准后契约被改动）。"
-                           "修订流程：ws_gate.py approve --revoke → 改契约 → 重跑 approve 重批。")
+            return False, "批准凭据解析失败：%s" % e, info
+        if not isinstance(receipt, dict) or \
+                receipt.get("contract_sha256") != sha256_file(cpath):
+            return False, ("contract.yaml 哈希与批准凭据不一致（批准后契约被改动或凭据被伪造）。"
+                           "修订流程：ws_gate.py approve --revoke → 改契约 → 重跑 approve 重批。"), info
+        info["mode"] = "user_approve"
+        info["receipt"] = receipt_p
+        return True, "contract ok（user_approve：approved + 凭据哈希一致）", info
+    ref = str(contract.get("preapprove_ref") or "").strip()
+    if not ref:
+        return False, ("contract.yaml approved != true（须经用户 ws_gate.py approve 批准；"
+                       "例行类任务可由用户在 .ws/preapprove.yaml 台账登记预授权并在此契约登记 preapprove_ref）"), info
+    ok_p, msg_p = _check_preapprove(task_dir, contract, cpath, ref, st,
+                                    write_receipt=write_receipt, ws_root=ws_root)
+    if not ok_p:
+        return False, msg_p, info
+    info["mode"] = "preapprove"
+    info["entry_id"] = ref
+    if write_receipt:
+        info["receipt"] = os.path.join(st, ".contract_preapproved.json")
+    return True, msg_p, info
+
+
+def check_contract(task_dir, profile):
+    # v3.7 修复（BUG-6.3）：engineering 不再整项跳过——同样校验 approved + 凭据哈希 + 预期产物
+    # PA-GAP-02：授权判定复用 check_contract_approval（双轨 + 哈希核验），本函数只保留
+    # R-03 expected_outputs 存在性/非空校验（收尾全量门禁语义 100% 保留）
+    ok_a, msg_a, info = check_contract_approval(task_dir, write_receipt=True)
+    if not ok_a:
+        return False, msg_a
+    contract = info["contract"] or {}
     outs = contract.get("expected_outputs") or []
     missing = []
 
@@ -342,9 +411,7 @@ def check_contract(task_dir, profile):
         missing.append(str(rel))
     if missing:
         return False, "expected_outputs 缺失/空文件: %s" % ", ".join(missing[:5])
-    if preapproved_msg:
-        return True, "contract ok（%s + %d 个预期产物）" % (preapproved_msg, len(outs))
-    return True, "contract ok（approved + 凭据哈希一致 + %d 个预期产物）" % len(outs)
+    return True, "contract ok（%s + %d 个预期产物）" % (msg_a, len(outs))
 
 
 def check_script_lint(task_dir):
@@ -1065,17 +1132,47 @@ def run_gate(args):
     return 0 if ok else 1
 
 
+def cmd_check_approval(args):
+    """PA-GAP-02：开工前授权前置门禁。依据用户已批准的只读台账或已签发批准凭据判定；
+    绝不改 contract.yaml / .ws/preapprove.yaml，绝不签发 .contract_approved.json。
+    --dry-run 只探测；默认（无 expected_outputs 时也可跑通）即刻签发预授权凭据触发契约冻结。"""
+    task_dir = os.path.abspath(args.task_dir)
+    # VER-01：入口先行边界校验——外部 ws_root/WS_GATE_WS_ROOT 对真实工作区任务一律拒绝
+    safe_root, root_err = _resolve_safe_ws_root(task_dir, args.ws_root)
+    if root_err:
+        print(json.dumps({"ok": False, "mode": None, "entry_id": None,
+                          "dry_run": bool(args.dry_run), "receipt": None,
+                          "msg": root_err}, ensure_ascii=False))
+        return 1
+    ws_root = safe_root if safe_root != WS_ROOT else None
+    ok, msg, info = check_contract_approval(
+        task_dir, write_receipt=not args.dry_run, ws_root=ws_root)
+    print(json.dumps({"ok": bool(ok), "mode": info.get("mode"),
+                      "entry_id": info.get("entry_id"),
+                      "dry_run": bool(args.dry_run),
+                      "receipt": info.get("receipt"), "msg": msg},
+                     ensure_ascii=False))
+    return 0 if ok else 1
+
+
 def main():
     argv = sys.argv[1:]
     head = argv[0] if argv else ""
 
-    if head in ("approve", "record-review", "preapprove"):
+    if head in ("approve", "record-review", "preapprove", "check-approval"):
         ap = argparse.ArgumentParser(description="Workspace unified gate (v3.6)")
         sub = ap.add_subparsers(dest="cmd", required=True)
 
         pa = sub.add_parser("approve", help="用户拍板：签发契约批准凭据（终端执行）")
         pa.add_argument("--task-dir", required=True)
         pa.add_argument("--revoke", action="store_true", help="作废批准凭据（契约解冻）")
+
+        pc = sub.add_parser("check-approval",
+                            help="双轨契约授权校验（PA-GAP-01/02：开工前签发预授权凭据/只读探测）")
+        pc.add_argument("--task-dir", required=True)
+        pc.add_argument("--dry-run", action="store_true",
+                        help="只读探测：全量校验但不落 .contract_preapproved.json、不记 usage")
+        pc.add_argument("--ws-root", default=None, help="覆盖工作区根（测试用；缺省=本工作区）")
 
         pr = sub.add_parser("record-review", help="落盘只读冷审裁决（绑定 scripts_sha256）")
         pr.add_argument("--task-dir", required=True)
@@ -1102,6 +1199,8 @@ def main():
         args = ap.parse_args(argv)
         if args.cmd == "approve":
             return cmd_approve(args)
+        if args.cmd == "check-approval":
+            return cmd_check_approval(args)
         if args.cmd == "preapprove":
             if args.pre_cmd == "suggest":
                 return cmd_preapprove_suggest(args)

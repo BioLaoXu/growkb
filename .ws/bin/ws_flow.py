@@ -314,14 +314,37 @@ def cmd_next(args):
             "on": sdef.get("on"),
             "human_action": None,
         })
-    elif stype in ("human", "human_or_preapprove"):
+    elif stype == "human_or_preapprove":
+        # PA-GAP-01：先只读探测双轨授权（对齐 outline_gate 先探测后放行范式）；
+        # write_receipt=False——探测绝不落凭据、绝不记 usage
+        try:
+            import ws_gate
+        except Exception as _e:
+            ins.update({"action": "ask_user", "check": sdef.get("check"),
+                        "human_action": "ws_gate 导入失败（授权门禁不可 fail-open）：%s" % _e})
+        else:
+            ok_a, msg_a, info_a = ws_gate.check_contract_approval(
+                task_dir, write_receipt=False)
+            if ok_a:
+                ins.update({
+                    "action": "run_script",
+                    "cmd": "python3 .ws/bin/ws_flow.py advance --task-dir %s" % task_dir,
+                    "human_action": None,
+                    "approval_mode": info_a.get("mode"),
+                    "note": "契约已批准或命中预授权台账——advance 自动落盘凭据并推入 execute_stats",
+                })
+            else:
+                ins.update({
+                    "action": "ask_user",
+                    "check": sdef.get("check"),
+                    "human_action": ("等待用户批准契约（终端执行 ws_gate.py approve --task-dir %s）；"
+                                     "当前未放行：%s" % (task_dir, msg_a)),
+                })
+    elif stype == "human":
         ins.update({
             "action": "ask_user",
             "check": sdef.get("check"),
-            "human_action": ("等待用户批准契约（终端执行 ws_gate.py approve，"
-                             "或 preapprove 台账命中后自动放行）"
-                             if stype == "human_or_preapprove"
-                             else "等待用户决策（展示证据与候选方案，严禁私自代签）"),
+            "human_action": "等待用户决策（展示证据与候选方案，严禁私自代签）",
         })
     elif stype == "outline_gate":
         outline_p = os.path.join(task_dir, "delivery_outline.yaml")
@@ -378,6 +401,7 @@ def _derive_outcome(sdef, data, explicit):
 
 def cmd_advance(args):
     task_dir = os.path.abspath(args.task_dir)
+    approval_info = None  # PA-GAP-01：human_or_preapprove 授权留痕（mode/entry_id）
     fs = _load_flow_state(task_dir)
     if fs is None:
         _fail({"ok": False, "error": "flow.json 不存在——先 ws_flow.py init"})
@@ -415,12 +439,17 @@ def cmd_advance(args):
             _fail({"ok": False, "error": "script 态 advance 须 --outcome ∈ %s"
                    % sorted(on)})
     elif stype == "human_or_preapprove":
-        capp = os.path.join(_state_dir(task_dir), ".contract_approved.json")
-        approved = (os.path.isfile(capp)
-                    or _contract(task_dir).get("approved") is True)
-        if not approved:
-            _fail({"ok": False, "error": "契约未批准——须用户终端 ws_gate.py approve，"
-                   "或 preapprove 台账命中（.ws_state/.contract_approved.json）"})
+        # PA-GAP-01/02：双轨授权统一校验（懒导入防模块级副作用；分支 A 强制哈希核验
+        # 封死伪 {} 凭据；分支 B 预授权此刻签发 .contract_preapproved.json
+        # → 立即触发 ws_meta_guard 执行期契约冻结）
+        try:
+            import ws_gate
+        except Exception as _e:
+            _fail({"ok": False, "error": "ws_gate 导入失败（授权门禁不可 fail-open）：%s" % _e})
+        ok_a, msg_a, approval_info = ws_gate.check_contract_approval(
+            task_dir, write_receipt=True)
+        if not ok_a:
+            _fail({"ok": False, "error": "契约授权未通过：%s" % msg_a})
         outcome = None
     elif stype == "human":
         _fail({"ok": False, "error": "状态 %s 为人工决策态——按 next 返回的 "
@@ -482,6 +511,13 @@ def cmd_advance(args):
 
     fs["history"].append({"at": _now(), "from": state, "outcome": outcome,
                           "to": nxt, "round": cur_round})
+    if stype == "human_or_preapprove" and approval_info is not None:
+        fs["history"][-1].update({"approval_mode": approval_info.get("mode"),
+                                  "entry_id": approval_info.get("entry_id")})
+        _append_audit(task_dir, {"event": "contract-approval",
+                                 "mode": approval_info.get("mode"),
+                                 "entry_id": approval_info.get("entry_id"),
+                                 "to_state": nxt})
     fs["state"] = nxt
     _save_flow_state(task_dir, fs)
 

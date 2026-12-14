@@ -112,8 +112,15 @@ def t_e2e_lite():
     rc, o, _ = _flowcli("advance", "--task-dir", d)
     if rc == 0:
         return False, "契约未批准仍放行"
-    with open(os.path.join(d, ".ws_state", ".contract_approved.json"), "w") as fh:
-        fh.write("{}")
+    # PA-GAP-01 收紧后 advance 强制哈希核验——空 {} 伪凭据按预期被拒；
+    # 改用官方 _approve_core 签发真凭据（approved 翻转 + sha256 绑定，与 test_harness_v36 G-05b 同法）
+    sys.path.insert(0, os.path.join(WS_ROOT, ".ws", "bin"))
+    import ws_gate
+    rc_core = ws_gate._approve_core(
+        os.path.join(d, "contract.yaml"),
+        os.path.join(d, ".ws_state", ".contract_approved.json"))
+    if rc_core != 0:
+        return False, "_approve_core rc=%s" % rc_core
     rc, o, _ = _flowcli("advance", "--task-dir", d)
     if not (rc == 0 and o.get("to") == "execute_stats"):
         return False, "advance gate: %s" % o

@@ -10,6 +10,7 @@
     "contract_path": {"type": "string"},
     "plan_path": {"type": "string"},
     "based_on_recipe": {"type": ["string", "null"]},
+    "preapprove_ref": {"type": ["string", "null"]},
     "applied_memories": {"type": "array"},
     "midwork_gates": {
       "type": "array",

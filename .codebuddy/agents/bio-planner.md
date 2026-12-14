@@ -54,6 +54,7 @@ disable-model-invocation: false
 2. 先例参考而不盲从：`eal_advice.md` 前提相符才基于 Recipe 增量改写并填 `based_on_recipe`；实际采纳的避坑经验 ID 如实登记 `applied_memories`（供 EAL 归因与复用计次，未采纳置空数组）；全新场景置 null 按第一性原理设计。
 3. 明确单模态预处理、跨模态整合策略（含工具选型理由）、**2-3 个量化 Mid-Work Gate 指标**，在 `contract.yaml` 显式区隔 `client_deliverables` 与内部中间物。
 4. 有 `.ws/` 与 `REVIEW.md`：按模板起草 `contract.yaml`（不变量与 EAL 避坑入 `prohibitions`、填 `out_of_scope`、`approved` 留 false）与 3-7 步 `plan.md`；命中 `ROUTER.yaml` 标 `mode: locked_skill`，其余 `exploratory`。外部目录产等价 `OUTPUT_SPEC` 与计划。
+5. 起草契约前只读核对 `.ws/preapprove.yaml`（严禁写台账）：仅当 `profile`/`mode`/task_id 与未过期条目匹配、且**不属核心护栏/熔断/门禁改型或高危基建改造**时填 `preapprove_ref: <entry_id>`；其余一律 `null` 交用户逐卡 `ws_gate.py approve`。
 
 模式 B · 中途刹车 / 结题科学复盘（一条一事）：
 1. 预期对齐分档：①符合预期（评估证据强度与正交加固建议）②部分符合或跨模态矛盾 ③不符合/阴性/反常——写入 `alignment_tier`。
